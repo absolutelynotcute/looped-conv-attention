@@ -63,12 +63,14 @@ Evaluated identically across **80 ClimbMix val batches (~655k tokens)**, **256 t
 | `6×2` Looped Pure Attention (500M) | 19.9M | 12 | `3.2449` (`25.7`) | 12.1% | 20.3% | 20.3% | 13.3% | 0.0% | 0.0% | 0.0% |
 | `12×1` HybridConv 3:1 (500M) | 36.9M | 3 | `3.2170` (`25.0`) | 26.2% | 32.4% | 31.6% | 25.8% | 25.0% | 4.7% | 0.8% |
 | **`6×2` Looped HybridConv 3:1 (500M)** | **18.3M** | **2** | `3.2820` (`26.6`) | **34.8%** | **46.5%** | **52.0%** | **52.3%** | **62.5%** | **33.6%** | **28.9%** |
-| *`Small 12×1` HybridConv (1.05B)* | 65.5M | 3 | **`3.0417`** (`20.9`) | 26.2% | 35.9% | 29.7% | 19.9% | 32.0% | 1.6% | 0.8% |
+| `Small 12×1` HybridConv 3:1 (1.05B) | 65.5M | 3 | **`3.0417`** (`20.9`) | 26.2% | 35.9% | 29.7% | 19.9% | 32.0% | 1.6% | 0.8% |
+| **`Small 6×2` Looped HybridConv (1.05B)** | **32.5M** | **2** | **`3.1113`** (`22.5`) | **29.7%** | **40.2%** | **52.0%** | **37.5%** | **49.2%** | **19.5%** | **6.2%** |
 
 ### Key Observations
-1. **Rules out the short-range convolution confound:** On `MQAR-8` (17 tokens), 3 stacked `k=7` conv layers have a 19-token receptive field. However, at **256 and 512 distractor tokens** (far beyond the conv receptive field), only Attention can retrieve the key—and `6×2` Looped HybridConv is the *only* model that generalizes (`33.6%` / `28.9%` vs. `0.0%` for both Pure Attention models and `0.8%` for unlooped `12×1` Hybrids).
-2. **Super-additive interaction:** Neither weight-shared looping alone (`6×2` Pure Attention: `0.0%` Needle) nor 3:1 `GatedConv`–Attention alone (`12×1` Hybrid: `0.8%` Needle-512) triggers strong long-range zero-shot induction heads at 500M tokens. Combining both creates an attention bottleneck where 3 preceding `GatedConv` layers act as local shift/pair encoders feeding a single weight-shared FlashAttention-2 layer.
-3. **Throughput & Long-Context Advantage (`micro`, `seq_len=4096`, 90s fixed wall-clock):**
+1. **Replicated across two independent scales (`d=576 / 500M` and `d=768 / 1.05B`):** At `small` (`d=768`, 1.05B tokens), `Small 6×2` Looped HybridConv beats unlooped `Small 12×1` by **+22.3 pts on MQAR-16 (`52.0%` vs `29.7%`)**, **~2× on MQAR-32 (`37.5%` vs `19.9%`)**, **12× on Needle-256 (`19.5%` vs `1.6%`)**, and **8× on Needle-512 (`6.2%` vs `0.8%`)**—while beating 2019 GPT-2 Small (`val_loss = 3.1113`) with only **32.5M backbone params** and **2 KV passes**.
+2. **Rules out the short-range convolution confound:** On `MQAR-8` (17 tokens), 3 stacked `k=7` conv layers have a 19-token receptive field. However, at **256 and 512 distractor tokens** (far beyond the conv receptive field), only Attention can retrieve the key—and the looped `6×2` hybrids are the *only* models that generalize (`33.6% / 28.9%` at `tiny`, `19.5% / 6.2%` at `small`, vs. `0.0%` for both Pure Attention models and `0.8%` for both unlooped `12×1` Hybrids).
+3. **Super-additive interaction:** Neither weight-shared looping alone (`6×2` Pure Attention: `0.0%` Needle) nor 3:1 `GatedConv`–Attention alone (`12×1` Hybrid: `0.8%` Needle-512) triggers strong long-range zero-shot induction heads. Combining both creates an attention bottleneck where 3 preceding `GatedConv` layers act as local shift/pair encoders feeding a single weight-shared FlashAttention-2 layer.
+4. **Throughput & Long-Context Advantage (`micro`, `seq_len=4096`, 90s fixed wall-clock):**
    - `hybrid_conv_3_1 (4×2 looped)`: **`4.8134` val_loss @ `169.3k tok/s`**
    - `hybrid_conv_3_1 (8×1)`: **`4.8047` val_loss @ `166.4k tok/s`**
    - `attention (8×1)`: `5.0787` val_loss @ `134.4k tok/s` (`-0.274` behind, `-26%` slower)

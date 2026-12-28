@@ -68,5 +68,19 @@
     "needle_64": 32.0,
     "needle_256": 1.6,
     "needle_512": 0.8
+  },
+  {
+    "label": "Small 6x2 Looped Hybrid (1.05B)",
+    "backbone_m": 32.48,
+    "kv_passes": 2,
+    "val_loss": 3.1113,
+    "val_ppl": 22.45,
+    "mqar_4": 29.7,
+    "mqar_8": 40.2,
+    "mqar_16": 52.0,
+    "mqar_32": 37.5,
+    "needle_64": 49.2,
+    "needle_256": 19.5,
+    "needle_512": 6.2
   }
 ]

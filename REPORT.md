@@ -176,6 +176,7 @@ Evaluated identically across 80 ClimbMix validation batches, **256 trials** each
 | `12×1` HybridConv 3:1 (500M) | 36.9M | 3 | `3.2170` (`25.0`) | 26.2% | 32.4% | 31.6% | 25.8% | 25.0% | 4.7% | 0.8% |
 | **`6×2` Looped HybridConv 3:1 (500M)** | **18.3M** | **2** | `3.2820` (`26.6`) | **34.8%** | **46.5%** | **52.0%** | **52.3%** | **62.5%** | **33.6%** | **28.9%** |
 | `Small 12×1` HybridConv 3:1 (1.05B) | 65.5M | 3 | **`3.0417`** (`20.9`) | 26.2% | 35.9% | 29.7% | 19.9% | 32.0% | 1.6% | 0.8% |
+| **`Small 6×2` Looped HybridConv (1.05B)** | **32.5M** | **2** | **`3.1113`** (`22.5`) | **29.7%** | **40.2%** | **52.0%** | **37.5%** | **49.2%** | **19.5%** | **6.2%** |
 
 ### Scientific Verdict
 - **Rules out the short-range conv confound:** At **256 and 512 distractor tokens** (far beyond `GatedConv`'s receptive field, so *only* Attention can retrieve the key), both Pure Attention models score **`0.0%`** and both unlooped `12×1` Hybrids score **`0.8%`**—while **`6×2` Looped HybridConv 3:1** scores **`33.6%` at 256 tokens and `28.9%` at 512 tokens** using **only 1 Attention layer (looped twice) and 18.3M backbone parameters**.
