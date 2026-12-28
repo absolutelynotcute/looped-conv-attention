@@ -9,8 +9,10 @@ SOTA single-GPU (RTX 3090) pretraining loop for trans1:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import math
+import os
 import sys
 import time
 from dataclasses import asdict
@@ -20,6 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import tiktoken
 import torch
+import torch.distributed as dist
+from torch.nn.parallel import DistributedDataParallel as DDP
 
 from trans1.config import TrainConfig, get_model_config
 from trans1.data import PackedShardLoader, eval_associative_recall
@@ -49,7 +53,7 @@ def parse_args() -> TrainConfig:
     p.add_argument("--replay-ratio", type=float, default=0.25, help="Fraction of batches drawn from replay-data-dir")
     p.add_argument("--init-from", type=str, default="", help="Optional checkpoint path to initialize weights for CPT")
     p.add_argument("--out-dir", type=str, default=defaults.out_dir)
-    p.add_argument("--preset", choices=["micro", "tiny", "small"], default=defaults.preset)
+    p.add_argument("--preset", choices=["micro", "tiny", "small", "medium", "1b"], default=defaults.preset)
     p.add_argument("--mixer", type=str, default=defaults.mixer)
     p.add_argument("--n-layer", type=int, default=None)
     p.add_argument("--n-loops", type=int, default=1)
@@ -126,16 +130,31 @@ def parse_args() -> TrainConfig:
 
 def main() -> None:
     tcfg, extras = parse_args()
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    torch.manual_seed(tcfg.seed)
+
+    # Auto-detect multi-GPU torchrun DDP (works identically on 1 GPU or 8xH100 / multi-node!)
+    ddp = int(os.environ.get("WORLD_SIZE", "1")) > 1
+    if ddp:
+        dist.init_process_group(backend="nccl")
+        rank = dist.get_rank()
+        local_rank = int(os.environ["LOCAL_RANK"])
+        world_size = dist.get_world_size()
+        device = torch.device(f"cuda:{local_rank}")
+        torch.cuda.set_device(device)
+    else:
+        rank, local_rank, world_size = 0, 0, 1
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    is_master = rank == 0
+
+    torch.manual_seed(tcfg.seed + rank)
     if device.type == "cuda":
-        torch.cuda.manual_seed(tcfg.seed)
+        torch.cuda.manual_seed(tcfg.seed + rank)
         torch.set_float32_matmul_precision("high")
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
 
     out_dir = Path(tcfg.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    if is_master:
+        out_dir.mkdir(parents=True, exist_ok=True)
 
     m_overrides = dict(
         mixer=tcfg.mixer,
@@ -162,32 +181,35 @@ def main() -> None:
         mcfg = get_model_config(tcfg.preset, **m_overrides)
         raw_model = NanoLM(mcfg).to(device)
 
-    tokens_per_step = tcfg.micro_batch_size * tcfg.grad_accum_steps * tcfg.seq_len
+    tokens_per_step = tcfg.micro_batch_size * tcfg.grad_accum_steps * tcfg.seq_len * world_size
     total_tokens = tokens_per_step * tcfg.max_steps
 
-    print(
-        f"Model: preset={tcfg.preset} mixer={mcfg.mixer} "
-        f"params={raw_model.num_parameters() / 1e6:.2f}M "
-        f"(non-emb={raw_model.num_parameters(non_embedding=True) / 1e6:.2f}M)"
-    )
-    print(
-        f"Train: device={device} bf16=True compile={tcfg.compile} "
-        f"tokens/step={tokens_per_step:,} max_steps={tcfg.max_steps:,} total_tokens={total_tokens / 1e6:.1f}M"
-    )
+    if is_master:
+        print(
+            f"Model: preset={tcfg.preset} mixer={mcfg.mixer} "
+            f"params={raw_model.num_parameters() / 1e6:.2f}M "
+            f"(non-emb={raw_model.num_parameters(non_embedding=True) / 1e6:.2f}M)"
+        )
+        print(
+            f"Train: device={device} world_size={world_size} bf16=True compile={tcfg.compile} "
+            f"tokens/step={tokens_per_step:,} max_steps={tcfg.max_steps:,} total_tokens={total_tokens / 1e6:.1f}M"
+        )
 
-    model: torch.nn.Module = torch.compile(raw_model) if (tcfg.compile and device.type == "cuda") else raw_model
+    compiled: torch.nn.Module = torch.compile(raw_model) if (tcfg.compile and device.type == "cuda") else raw_model
+    model: torch.nn.Module = DDP(compiled, device_ids=[local_rank]) if ddp else compiled
 
-    train_loader = PackedShardLoader(tcfg.data_dir, "train", tcfg.micro_batch_size, tcfg.seq_len, seed=tcfg.seed)
+    train_loader = PackedShardLoader(tcfg.data_dir, "train", tcfg.micro_batch_size, tcfg.seq_len, seed=tcfg.seed + rank * 1009)
     val_loader = PackedShardLoader(tcfg.data_dir, "val", tcfg.micro_batch_size, tcfg.seq_len, seed=tcfg.seed + 1)
     replay_loader = (
-        PackedShardLoader(extras["replay_data_dir"], "train", tcfg.micro_batch_size, tcfg.seq_len, seed=tcfg.seed + 2)
+        PackedShardLoader(extras["replay_data_dir"], "train", tcfg.micro_batch_size, tcfg.seq_len, seed=tcfg.seed + 2 + rank * 1009)
         if extras["replay_data_dir"]
         else None
     )
-    print(
-        f"Data:  train={train_loader.total_tokens / 1e6:.1f}M tok | val={val_loader.total_tokens / 1e6:.1f}M tok"
-        + (f" | replay={replay_loader.total_tokens / 1e6:.1f}M tok ({extras['replay_ratio']:.0%})" if replay_loader else "")
-    )
+    if is_master:
+        print(
+            f"Data:  train={train_loader.total_tokens / 1e6:.1f}M tok | val={val_loader.total_tokens / 1e6:.1f}M tok"
+            + (f" | replay={replay_loader.total_tokens / 1e6:.1f}M tok ({extras['replay_ratio']:.0%})" if replay_loader else "")
+        )
 
     optimizers = build_optimizers(
         raw_model,
@@ -204,10 +226,10 @@ def main() -> None:
     )
     base_lrs = [[g["lr"] for g in opt.param_groups] for opt in optimizers]
 
-    # Save run config for reproducibility
-    (out_dir / "config.json").write_text(
-        json.dumps({"model": asdict(mcfg), "train": asdict(tcfg)}, indent=2)
-    )
+    if is_master:
+        (out_dir / "config.json").write_text(
+            json.dumps({"model": asdict(mcfg), "train": asdict(tcfg)}, indent=2)
+        )
     metrics_path = out_dir / "metrics.jsonl"
     enc = tiktoken.get_encoding("gpt2")
 
@@ -235,10 +257,12 @@ def main() -> None:
         for micro_i in range(tcfg.grad_accum_steps):
             loader = replay_loader if (replay_loader is not None and micro_i < n_replay) else train_loader
             x, y = loader.next_batch(device)
-            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
-                _, loss = model(x, y)
-                scaled_loss = loss / tcfg.grad_accum_steps
-            scaled_loss.backward()
+            sync_ctx = model.no_sync() if (ddp and micro_i < tcfg.grad_accum_steps - 1) else contextlib.nullcontext()
+            with sync_ctx:
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
+                    _, loss = model(x, y)
+                    scaled_loss = loss / tcfg.grad_accum_steps
+                scaled_loss.backward()
             loss_accum += loss.item() / tcfg.grad_accum_steps
 
         grad_norm = torch.nn.utils.clip_grad_norm_(raw_model.parameters(), tcfg.grad_clip).item()
@@ -247,7 +271,7 @@ def main() -> None:
 
         tokens_since_log += tokens_per_step
 
-        if step == 1 or step % tcfg.log_interval == 0 or step == tcfg.max_steps:
+        if is_master and (step == 1 or step % tcfg.log_interval == 0 or step == tcfg.max_steps):
             if device.type == "cuda":
                 torch.cuda.synchronize()
             dt = time.perf_counter() - t0
@@ -268,8 +292,8 @@ def main() -> None:
             t0 = time.perf_counter()
             tokens_since_log = 0
 
-        if step % tcfg.eval_interval == 0 or step == tcfg.max_steps:
-            val_loss = evaluate(model, val_loader, tcfg.eval_steps, device)
+        if is_master and (step % tcfg.eval_interval == 0 or step == tcfg.max_steps):
+            val_loss = evaluate(compiled, val_loader, tcfg.eval_steps, device)
             recall_acc = eval_associative_recall(raw_model, device)
             print(
                 f"  [eval] step {step:5d} | val_loss {val_loss:.4f} | val_ppl {math.exp(min(val_loss, 20)):7.2f} "
@@ -295,13 +319,16 @@ def main() -> None:
             t0 = time.perf_counter()
             tokens_since_log = 0
 
-        if step % tcfg.save_interval == 0:
+        if is_master and step % tcfg.save_interval == 0:
             torch.save(
                 {"step": step, "model": raw_model.state_dict(), "mcfg": asdict(mcfg)},
                 out_dir / f"ckpt_{step:06d}.pt",
             )
 
-    print(f"Training complete. Best val_loss={best_val:.4f}. Artifacts in {out_dir}")
+    if is_master:
+        print(f"Training complete. Best val_loss={best_val:.4f}. Artifacts in {out_dir}")
+    if ddp:
+        dist.destroy_process_group()
 
 
 if __name__ == "__main__":

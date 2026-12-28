@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import random
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +26,7 @@ DATASET_SPECS = {
     "fineweb-edu": dict(path="HuggingFaceFW/fineweb-edu", name="sample-10BT", split="train", text_col="text", shuffle=False),
     "simplestories": dict(path="SimpleStories/SimpleStories", name=None, split="train", text_col="story", shuffle=False),
     "wikipedia": dict(path="wikimedia/wikipedia", name="20231101.en", split="train", text_col="text", title_col="title", shuffle=True),
+    "stack-edu": dict(path="HuggingFaceTB/stack-edu", name="Python", split="train", text_col="text", shuffle=True),
 }
 
 
@@ -35,14 +37,19 @@ def main() -> None:
     p.add_argument("--tokens", type=int, default=100_000_000, help="Total tokens to write (100M = ~200MB)")
     p.add_argument("--val-tokens", type=int, default=5_000_000, help="Tokens reserved for val_000000.bin")
     p.add_argument("--shard-size", type=int, default=50_000_000, help="Tokens per train shard (50M = 100MB)")
+    p.add_argument("--subset", type=str, default=None, help="Optional HF dataset config/subset override (e.g. 'JavaScript', 'C++' for stack-edu)")
+    p.add_argument("--fim-rate", type=float, default=0.0, help="Fill-in-the-Middle probability for code pretraining (e.g. 0.5)")
     args = p.parse_args()
 
     out_dir = Path(args.out_dir or f"data/{args.dataset}")
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    spec = DATASET_SPECS[args.dataset]
+    spec = dict(DATASET_SPECS[args.dataset])
+    if args.subset is not None:
+        spec["name"] = args.subset
     enc = tiktoken.get_encoding("gpt2")
     eot = enc._special_tokens["<|endoftext|>"]
+    fim_rng = random.Random(42)
 
     print(f"Streaming {spec['path']} (config={spec['name']}) -> {out_dir}")
     print(f"Target: {args.tokens:,} total tokens ({args.tokens * 2 / 1e6:.1f} MB on disk as uint16)")
@@ -71,6 +78,11 @@ def main() -> None:
             continue
         if spec.get("title_col") and row.get(spec["title_col"]):
             text = f"{row[spec['title_col']]}\n\n{text}"
+        if args.fim_rate > 0.0 and len(text) > 120 and fim_rng.random() < args.fim_rate:
+            # PSM Fill-in-the-Middle transform for coding models (no extra vocab tokens needed)
+            a = fim_rng.randint(20, len(text) // 2)
+            b = fim_rng.randint(a + 20, len(text) - 20)
+            text = f"<FIM_PRE>{text[:a]}<FIM_SUF>{text[b:]}<FIM_MID>{text[a:b]}"
         toks = enc.encode_ordinary(text)
         toks.append(eot)
         arr = np.asarray(toks, dtype=np.uint16)

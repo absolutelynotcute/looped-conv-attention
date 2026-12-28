@@ -106,6 +106,7 @@ def main() -> None:
         ("12x1 HybridConv 3:1 (500M)", "runs/tiny_sota_hybrid12x1_500m/best.pt"),
         ("6x2 Looped HybridConv (500M)", "runs/tiny_sota_hybrid6x2_500m/best.pt"),
         ("Small 12x1 HybridConv (1.05B)", "runs/small_grand_finale_1b/best.pt"),
+        ("Small 6x2 Looped Hybrid (1.05B)", "runs/small_looped_6x2_1b/best.pt"),
     ]
 
     results = []

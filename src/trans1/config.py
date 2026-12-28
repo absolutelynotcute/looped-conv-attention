@@ -45,6 +45,10 @@ MODEL_PRESETS: dict[str, dict] = {
     "tiny": dict(n_layer=12, n_head=6, n_kv_head=6, d_model=576, seq_len=1024),
     # ~162M params (untied, ~85M non-emb): GPT-2 small backbone width (d=768, L=12)
     "small": dict(n_layer=12, n_head=12, n_kv_head=12, d_model=768, seq_len=1024),
+    # ~350M-400M params: mid-scale H100 / 24GB-single-GPU validation
+    "medium": dict(n_layer=24, n_head=16, n_kv_head=16, d_model=1024, seq_len=2048),
+    # ~1B params (e.g. 24x1 unlooped or 12x2 looped on H100 cluster)
+    "1b": dict(n_layer=24, n_head=16, n_kv_head=16, d_model=1792, seq_len=4096),
 }
 
 

@@ -119,6 +119,22 @@ uv run python scripts/train.py \
 uv run python scripts/eval_ablation.py
 ```
 
+### Scaling to **1B** on an 8×H100 Node (Coding + Long Context)
+`scripts/train.py` auto-detects `torchrun` DDP (with `no_sync()` gradient accumulation and per-rank shard seeding), and `scripts/prepare_data.py` supports **`stack-edu`** with **Fill-in-the-Middle (`--fim-rate 0.5`)**:
+
+```bash
+# 1. Stream clean Python code with 50% Fill-in-the-Middle (e.g. 5B tokens = 10 GB)
+uv run python scripts/prepare_data.py --dataset stack-edu --subset Python --fim-rate 0.5 --tokens 5000000000
+
+# 2. Launch 1B Looped 12×2 HybridConv 3:1 (24 effective layers, only 6 KV passes) on 8×H100
+uv run torchrun --nproc_per_node=8 scripts/train.py \
+  --data-dir data/stack-edu --replay-data-dir data/climbmix --replay-ratio 0.4 \
+  --out-dir runs/1b_looped12x2_code --preset 1b --mixer hybrid_conv_3_1 \
+  --n-layer 12 --n-loops 2 --seq-len 4096 --mlp-ratio 3.0 --logit-softcap 30.0 \
+  --scale-mode spectral --muon-lr 0.03 --muon-mom-end 0.9 \
+  --micro-batch-size 8 --grad-accum-steps 4 --max-steps 20000
+```
+
 ### Repo Layout
 - `src/trans1/model.py` — `NanoLM` with U-Net/x0/v0 skips, `ReLU²`/SwiGLU/MoE MLPs, looped depth (`n_loops`), logit soft-capping
 - `src/trans1/mixers.py` — Swappable `TokenMixer` (`attention`, `gated_conv`, `hybrid_conv_3_1`, `HyperConv`, `EMAGatedConv`, FLA `GatedDeltaNet`/`GLA`/`KimiDelta`)
