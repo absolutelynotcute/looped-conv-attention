@@ -47,6 +47,8 @@ MODEL_PRESETS: dict[str, dict] = {
     "small": dict(n_layer=12, n_head=12, n_kv_head=12, d_model=768, seq_len=1024),
     # ~350M-400M params: mid-scale H100 / 24GB-single-GPU validation
     "medium": dict(n_layer=24, n_head=16, n_kv_head=16, d_model=1024, seq_len=2048),
+    # ~311M physical / ~493M effective at 12x2 looped (IDEAS.txt 0.5B proposal for RTX 3090)
+    "0.5b": dict(n_layer=12, n_head=10, n_kv_head=10, d_model=1280, seq_len=4096),
     # ~1B params (e.g. 24x1 unlooped or 12x2 looped on H100 cluster)
     "1b": dict(n_layer=24, n_head=16, n_kv_head=16, d_model=1792, seq_len=4096),
 }

@@ -1,0 +1,268 @@
+[
+  {
+    "name": "A_full",
+    "label": "A: Full 6x2",
+    "summary": {
+      "loop_schedule": "full",
+      "total_tokens": 100007936,
+      "max_steps": 1526,
+      "compile_sec": 3.3,
+      "train_sec": 1545.3,
+      "eval_sec": 9.55,
+      "avg_tok_per_sec": 64717.6,
+      "peak_vram_gb": 7.914,
+      "best_val_loss": 1.12036,
+      "mean_grad_norm": 0.3039
+    },
+    "eval": {
+      "1pass": {
+        "val_loss": 1.9171,
+        "fim_mid_loss": 1.9564,
+        "fim_toks": 33611,
+        "mqar_16": 0.0,
+        "mqar_32": 0.0,
+        "needle_64": 0.0,
+        "needle_256": 0.0,
+        "needle_512": 0.0
+      },
+      "2pass": {
+        "val_loss": 1.1464,
+        "fim_mid_loss": 1.1463,
+        "fim_toks": 33611,
+        "mqar_16": 6.2,
+        "mqar_32": 4.7,
+        "needle_64": 0.8,
+        "needle_256": 0.0,
+        "needle_512": 0.0
+      }
+    }
+  },
+  {
+    "name": "B_mixed",
+    "label": "B: Mixed 62.5% 1p",
+    "summary": {
+      "loop_schedule": "mixed",
+      "total_tokens": 100007936,
+      "max_steps": 1526,
+      "compile_sec": 7.38,
+      "train_sec": 1234.83,
+      "eval_sec": 9.04,
+      "avg_tok_per_sec": 80989.1,
+      "peak_vram_gb": 7.913,
+      "best_val_loss": 1.19208,
+      "mean_grad_norm": 0.2798
+    },
+    "eval": {
+      "1pass": {
+        "val_loss": 1.2217,
+        "fim_mid_loss": 1.2234,
+        "fim_toks": 33611,
+        "mqar_16": 3.1,
+        "mqar_32": 3.1,
+        "needle_64": 1.6,
+        "needle_256": 0.8,
+        "needle_512": 0.0
+      },
+      "2pass": {
+        "val_loss": 1.2199,
+        "fim_mid_loss": 1.2216,
+        "fim_toks": 33611,
+        "mqar_16": 3.1,
+        "mqar_32": 3.1,
+        "needle_64": 0.8,
+        "needle_256": 0.0,
+        "needle_512": 0.0
+      }
+    }
+  },
+  {
+    "name": "C_late",
+    "label": "C: Late 60/40",
+    "summary": {
+      "loop_schedule": "late",
+      "total_tokens": 100007936,
+      "max_steps": 1526,
+      "compile_sec": 1.4,
+      "train_sec": 1248.93,
+      "eval_sec": 9.06,
+      "avg_tok_per_sec": 80074.8,
+      "peak_vram_gb": 7.913,
+      "best_val_loss": 1.18112,
+      "mean_grad_norm": 0.2915
+    },
+    "eval": {
+      "1pass": {
+        "val_loss": 1.2449,
+        "fim_mid_loss": 1.2455,
+        "fim_toks": 33611,
+        "mqar_16": 7.8,
+        "mqar_32": 4.7,
+        "needle_64": 1.6,
+        "needle_256": 0.8,
+        "needle_512": 0.0
+      },
+      "2pass": {
+        "val_loss": 1.2084,
+        "fim_mid_loss": 1.2076,
+        "fim_toks": 33611,
+        "mqar_16": 6.2,
+        "mqar_32": 3.1,
+        "needle_64": 0.8,
+        "needle_256": 0.0,
+        "needle_512": 0.0
+      }
+    }
+  },
+  {
+    "name": "D_trunc50",
+    "label": "D: Trunc50 pass-1",
+    "summary": {
+      "loop_schedule": "trunc50",
+      "total_tokens": 100007936,
+      "max_steps": 1526,
+      "compile_sec": 7.46,
+      "train_sec": 1377.79,
+      "eval_sec": 8.99,
+      "avg_tok_per_sec": 72586.0,
+      "peak_vram_gb": 7.915,
+      "best_val_loss": 1.13846,
+      "mean_grad_norm": 0.2762
+    },
+    "eval": {
+      "1pass": {
+        "val_loss": 1.9286,
+        "fim_mid_loss": 1.9636,
+        "fim_toks": 33611,
+        "mqar_16": 0.0,
+        "mqar_32": 0.0,
+        "needle_64": 0.0,
+        "needle_256": 0.0,
+        "needle_512": 0.0
+      },
+      "2pass": {
+        "val_loss": 1.1642,
+        "fim_mid_loss": 1.1691,
+        "fim_toks": 33611,
+        "mqar_16": 3.1,
+        "mqar_32": 3.1,
+        "needle_64": 1.6,
+        "needle_256": 0.8,
+        "needle_512": 0.0
+      }
+    }
+  },
+  {
+    "name": "E_combined",
+    "label": "E: Combined sched",
+    "summary": {
+      "loop_schedule": "combined",
+      "total_tokens": 100007936,
+      "max_steps": 1526,
+      "compile_sec": 1.39,
+      "train_sec": 1247.37,
+      "eval_sec": 9.01,
+      "avg_tok_per_sec": 80175.1,
+      "peak_vram_gb": 7.913,
+      "best_val_loss": 1.19002,
+      "mean_grad_norm": 0.2881
+    },
+    "eval": {
+      "1pass": {
+        "val_loss": 1.2243,
+        "fim_mid_loss": 1.2304,
+        "fim_toks": 33611,
+        "mqar_16": 5.5,
+        "mqar_32": 3.1,
+        "needle_64": 1.6,
+        "needle_256": 0.0,
+        "needle_512": 0.0
+      },
+      "2pass": {
+        "val_loss": 1.2176,
+        "fim_mid_loss": 1.2244,
+        "fim_toks": 33611,
+        "mqar_16": 4.7,
+        "mqar_32": 3.1,
+        "needle_64": 1.6,
+        "needle_256": 0.0,
+        "needle_512": 0.0
+      }
+    }
+  },
+  {
+    "name": "F_trunc100_late",
+    "label": "F: Trunc100->Full",
+    "summary": {
+      "loop_schedule": "trunc100_late",
+      "total_tokens": 100007936,
+      "max_steps": 1526,
+      "compile_sec": 1.66,
+      "train_sec": 1283.81,
+      "eval_sec": 9.31,
+      "avg_tok_per_sec": 77899.6,
+      "peak_vram_gb": 7.915,
+      "best_val_loss": 1.1352,
+      "mean_grad_norm": 0.2602
+    },
+    "eval": {
+      "1pass": {
+        "val_loss": 1.3939,
+        "fim_mid_loss": 1.4069,
+        "fim_toks": 33611,
+        "mqar_16": 4.7,
+        "mqar_32": 3.9,
+        "needle_64": 0.8,
+        "needle_256": 0.0,
+        "needle_512": 0.0
+      },
+      "2pass": {
+        "val_loss": 1.1615,
+        "fim_mid_loss": 1.1671,
+        "fim_toks": 33611,
+        "mqar_16": 7.8,
+        "mqar_32": 5.5,
+        "needle_64": 2.3,
+        "needle_256": 0.0,
+        "needle_512": 0.0
+      }
+    }
+  },
+  {
+    "name": "F_equal_time",
+    "label": "F*: Equal-time (120M)",
+    "summary": {
+      "loop_schedule": "trunc100_late",
+      "total_tokens": 120389632,
+      "max_steps": 1837,
+      "compile_sec": 1.65,
+      "train_sec": 1549.71,
+      "eval_sec": 7.29,
+      "avg_tok_per_sec": 77685.1,
+      "peak_vram_gb": 7.915,
+      "best_val_loss": 1.11322,
+      "mean_grad_norm": 0.2354
+    },
+    "eval": {
+      "1pass": {
+        "val_loss": 1.3768,
+        "fim_mid_loss": 1.3873,
+        "fim_toks": 33611,
+        "mqar_16": 3.1,
+        "mqar_32": 3.1,
+        "needle_64": 1.6,
+        "needle_256": 0.0,
+        "needle_512": 0.0
+      },
+      "2pass": {
+        "val_loss": 1.1382,
+        "fim_mid_loss": 1.1369,
+        "fim_toks": 33611,
+        "mqar_16": 9.4,
+        "mqar_32": 7.0,
+        "needle_64": 3.9,
+        "needle_256": 0.0,
+        "needle_512": 0.0
+      }
+    }
+  }
+]

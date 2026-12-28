@@ -137,6 +137,23 @@ uv run torchrun --nproc_per_node=8 scripts/train.py \
   --micro-batch-size 8 --grad-accum-steps 4 --max-steps 20000
 ```
 
+### Adaptive Loop-Depth & Pass-1 Gradient Truncation (`results/adaptive_depth_pilot.json`)
+To cut the training cost of looped depth without losing loop specialization, we ran a controlled 7-way pilot on **Stack-Edu FIM** (`Python` / `Rust` / `C`, 50% PSM FIM, `small 6×2` `hybrid_conv_3_1`, `seq_len=1024`, RTX 3090):
+
+| Run | GPU Time | Tokens | **2-Pass Val** | **2-Pass FIM** | **MQAR-32** | **1-Pass Val** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **A: Full `6×2`** *(baseline)* | 25.8m | 100.0M | 1.1464 | 1.1463 | 4.7% | 1.9171 |
+| **B: Mixed 62.5% 1-pass** *(OmegaLoop-style)* | 20.6m | 100.0M | 1.2199 | 1.2216 | 3.1% | **1.2217** |
+| **C: Late 60/40** *(1-pass → 2-pass)* | 20.8m | 100.0M | 1.2084 | 1.2076 | 3.1% | 1.2449 |
+| **D: Trunc50 pass-1** *(50% pass-1 `no_grad`)* | 23.0m | 100.0M | 1.1642 | 1.1691 | 3.1% | 1.9286 |
+| **E: Combined schedule** *(100→75→25→0% 1p)* | 20.8m | 100.0M | 1.2176 | 1.2244 | 3.1% | 1.2243 |
+| **F: Trunc100→Full** *(75% `trunc1` → 25% full)* | **21.4m** | 100.0M | 1.1615 | 1.1671 | 5.5% | 1.3939 |
+| **F*: Trunc100→Full (Equal Time)** | **25.8m** | **120.4M** | **1.1382** | **1.1369** | **7.0%** | 1.3768 |
+
+- **Why direct 1-pass supervision (`B`/`C`/`E`) hurts:** Pushing pass-1 activations directly into `lm_head` pulls pass 1 into logit space, collapsing loop-2's gain from `-0.77` down to `-0.002`.
+- **Why `trunc100_late` (`F*`) wins:** Truncating pass-1 gradients (while keeping the `x0` embedding skip differentiable into pass 2) preserves loop specialization and **strictly beats Full `6×2` on Code Val Loss (`-0.0082`), FIM Middle-Span Loss (`-0.0094`), and MQAR-32 (`7.0%` vs `4.7%`) at identical GPU time**.
+- **Scaling to `0.5B 12×2` (`d=1280`, 4096 ctx, 311M phys / 493M eff) on a single RTX 3090:** `trunc1` boosts throughput **+38.4%** (`18,258 → 25,273 tok/s`) and cuts peak VRAM by **4.36 GiB** (`16.42 → 12.06 GiB`).
+
 ### Scaling to **1B** on AWS Trainium2 (`trn2.3xlarge` / `trn2.48xlarge` Spot)
 Because `hybrid_conv_3_1` + Spectral-Muon are **100% pure PyTorch** (zero CUDA/Triton deps), `scripts/train_trn2.py` + `scripts/run_trn2.sh` run natively on AWS Deep Learning AMI Neuron (PyTorch/XLA) with **15-min async S3 checkpointing**, `--resume`, and an **EC2 2-minute spot-interruption watcher**:
 
@@ -152,7 +169,8 @@ NPROC=64 S3_URI=s3://your-bucket/looped-conv-1b MAX_STEPS=38150 ./scripts/run_tr
 - `src/trans1/model.py` — `NanoLM` with U-Net/x0/v0 skips, `ReLU²`/SwiGLU/MoE MLPs, looped depth (`n_loops`), logit soft-capping
 - `src/trans1/mixers.py` — Swappable `TokenMixer` (`attention`, `gated_conv`, `hybrid_conv_3_1`, `HyperConv`, `EMAGatedConv`, FLA `GatedDeltaNet`/`GLA`/`KimiDelta`)
 - `src/trans1/optim.py` — `Muon` (`spectral`/`moonlight`/`rms`, `NorMuon`, `Cautious`) + fused `AdamW` + WSD schedule
-- `scripts/train.py`, `scripts/bench.py`, `scripts/eval_ablation.py` — Pretraining, fixed-wall-clock benchmarking, and 2×2 evaluation
+- `scripts/train.py`, `scripts/bench.py`, `scripts/eval_ablation.py`, `scripts/eval_adaptive_depth.py` — Pretraining (including `--loop-schedule trunc100_late`), benchmarking, and 1-pass/2-pass FIM/MQAR/Needle evaluation
+- `scripts/stream_stack_edu_fim.py`, `scripts/prepare_rlvr_tasks.py`, `scripts/rlvr_dapo.py`, `src/trans1/rlvr_verifier.py` — Multi-language Stack-Edu FIM streamer and bubblewrap-sandboxed DAPO RLVR pipeline
 - `scripts/sft.py`, `scripts/chat.py` — Assistant-masked Chat-SFT (`smol-smoltalk`) and streaming terminal chat REPL
 - `scripts/evolve*.py` — Evolutionary search harnesses (hyperparameters, compositional mixer DAGs, optimizers, and cross-loop transitions)
-- `results/ablation_2x2.json`, `REPORT.md` — Raw ablation metrics and full lab log
+- `results/ablation_2x2.json`, `results/adaptive_depth_pilot.json`, `REPORT.md` — Raw ablation metrics and full lab log

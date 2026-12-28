@@ -13,6 +13,7 @@ import contextlib
 import json
 import math
 import os
+import random
 import sys
 import time
 from dataclasses import asdict
@@ -53,10 +54,16 @@ def parse_args() -> TrainConfig:
     p.add_argument("--replay-ratio", type=float, default=0.25, help="Fraction of batches drawn from replay-data-dir")
     p.add_argument("--init-from", type=str, default="", help="Optional checkpoint path to initialize weights for CPT")
     p.add_argument("--out-dir", type=str, default=defaults.out_dir)
-    p.add_argument("--preset", choices=["micro", "tiny", "small", "medium", "1b"], default=defaults.preset)
+    p.add_argument("--preset", choices=["micro", "tiny", "small", "medium", "0.5b", "1b"], default=defaults.preset)
     p.add_argument("--mixer", type=str, default=defaults.mixer)
     p.add_argument("--n-layer", type=int, default=None)
     p.add_argument("--n-loops", type=int, default=1)
+    p.add_argument(
+        "--loop-schedule",
+        choices=["full", "mixed", "late", "trunc50", "trunc100_late", "combined"],
+        default="full",
+        help="Adaptive loop depth schedule for n_loops=2: full (A), mixed (B), late (C), trunc50 (D), combined (E), trunc100_late (F)",
+    )
     p.add_argument("--mlp-type", choices=["relu2", "swiglu", "moe"], default="relu2")
     p.add_argument("--mlp-ratio", type=float, default=4.0)
     p.add_argument("--parallel-block", action="store_true")
@@ -114,6 +121,7 @@ def parse_args() -> TrainConfig:
         replay_ratio=a.replay_ratio,
         n_layer=a.n_layer,
         n_loops=a.n_loops,
+        loop_schedule=a.loop_schedule,
         mlp_type=a.mlp_type,
         mlp_ratio=a.mlp_ratio,
         parallel_block=a.parallel_block,
@@ -195,8 +203,60 @@ def main() -> None:
             f"tokens/step={tokens_per_step:,} max_steps={tcfg.max_steps:,} total_tokens={total_tokens / 1e6:.1f}M"
         )
 
-    compiled: torch.nn.Module = torch.compile(raw_model) if (tcfg.compile and device.type == "cuda") else raw_model
-    model: torch.nn.Module = DDP(compiled, device_ids=[local_rank]) if ddp else compiled
+    loop_schedule = extras["loop_schedule"]
+    if tcfg.compile and device.type == "cuda":
+        compiled_2pass = torch.compile(raw_model)
+        def _fwd_1pass(idx: torch.Tensor, y: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+            return raw_model(idx, y, n_loops_override=1)
+        def _fwd_2pass_trunc(idx: torch.Tensor, y: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+            return raw_model(idx, y, n_loops_override=2, truncate_first_loop=True)
+        compiled_1pass = torch.compile(_fwd_1pass)
+        compiled_2pass_trunc = torch.compile(_fwd_2pass_trunc)
+    else:
+        compiled_2pass = raw_model
+        compiled_1pass = lambda idx, y: raw_model(idx, y, n_loops_override=1)
+        compiled_2pass_trunc = lambda idx, y: raw_model(idx, y, n_loops_override=2, truncate_first_loop=True)
+
+    compiled: torch.nn.Module = compiled_2pass
+    model: torch.nn.Module = DDP(compiled_2pass, device_ids=[local_rank]) if ddp else compiled_2pass
+
+    def plan_microbatches(step_idx: int, max_steps: int, grad_accum: int, rng: random.Random) -> list[str]:
+        """Return per-microbatch forward mode: '2p', '1p', or '2t' (pass-1 truncated)."""
+        if mcfg.n_loops < 2 or loop_schedule == "full":
+            return ["2p"] * grad_accum
+        frac = (step_idx - 1) / max(1, max_steps)
+        if loop_schedule == "mixed":
+            # B: 62.5% 1-pass (5/8), 37.5% 2-pass (3/8) per update, randomized independently of data
+            n_1p = int(round(0.625 * grad_accum))
+            modes = ["1p"] * n_1p + ["2p"] * (grad_accum - n_1p)
+            rng.shuffle(modes)
+            return modes
+        if loop_schedule == "late":
+            # C: First 60% of tokens 1-pass, last 40% 2-pass
+            return (["1p"] if frac < 0.60 else ["2p"]) * grad_accum
+        if loop_schedule == "trunc50":
+            # D: 2 passes throughout, 50% pass-1 gradient truncated
+            n_t = grad_accum // 2
+            modes = ["2t"] * n_t + ["2p"] * (grad_accum - n_t)
+            rng.shuffle(modes)
+            return modes
+        if loop_schedule == "trunc100_late":
+            # F: First 75% of tokens 100% pass-1 truncated, final 25% full 2-pass
+            return (["2t"] if frac < 0.75 else ["2p"]) * grad_accum
+        if loop_schedule == "combined":
+            # E: 0-30% 100% 1p -> 30-60% 75% 1p -> 60-90% 25% 1p -> 90-100% 0% 1p
+            if frac < 0.30:
+                n_1p = grad_accum
+            elif frac < 0.60:
+                n_1p = int(round(0.75 * grad_accum))
+            elif frac < 0.90:
+                n_1p = int(round(0.25 * grad_accum))
+            else:
+                n_1p = 0
+            modes = ["1p"] * n_1p + ["2p"] * (grad_accum - n_1p)
+            rng.shuffle(modes)
+            return modes
+        return ["2p"] * grad_accum
 
     train_loader = PackedShardLoader(tcfg.data_dir, "train", tcfg.micro_batch_size, tcfg.seq_len, seed=tcfg.seed + rank * 1009)
     val_loader = PackedShardLoader(tcfg.data_dir, "val", tcfg.micro_batch_size, tcfg.seq_len, seed=tcfg.seed + 1)
@@ -228,15 +288,45 @@ def main() -> None:
 
     if is_master:
         (out_dir / "config.json").write_text(
-            json.dumps({"model": asdict(mcfg), "train": asdict(tcfg)}, indent=2)
+            json.dumps({"model": asdict(mcfg), "train": asdict(tcfg), "loop_schedule": loop_schedule}, indent=2)
         )
     metrics_path = out_dir / "metrics.jsonl"
     enc = tiktoken.get_encoding("gpt2")
 
+    # Warm up active compiled forward paths and record compile time separately (does not alter weights)
+    compile_t0 = time.perf_counter()
+    if tcfg.compile and device.type == "cuda":
+        raw_model.eval()
+        dummy_x = torch.zeros((tcfg.micro_batch_size, tcfg.seq_len), dtype=torch.long, device=device)
+        dummy_y = torch.zeros((tcfg.micro_batch_size, tcfg.seq_len), dtype=torch.long, device=device)
+        active_modes = {"2p"}
+        if loop_schedule in ("mixed", "late", "combined"):
+            active_modes.add("1p")
+        if loop_schedule in ("trunc50", "trunc100_late"):
+            active_modes.add("2t")
+        for opt in optimizers:
+            opt.zero_grad(set_to_none=True)
+        raw_model.train()
+        for m_name in sorted(active_modes):
+            fn = compiled_1pass if m_name == "1p" else (compiled_2pass_trunc if m_name == "2t" else compiled_2pass)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=True):
+                _, dloss = fn(dummy_x, dummy_y)
+            dloss.backward()
+        for opt in optimizers:
+            opt.zero_grad(set_to_none=True)
+        torch.cuda.synchronize()
+    compile_sec = time.perf_counter() - compile_t0
+    if is_master and tcfg.compile and device.type == "cuda":
+        print(f"Compiled active paths in {compile_sec:.1f}s (loop_schedule={loop_schedule})")
+
     model.train()
+    sched_rng = random.Random(tcfg.seed + 777)
+    train_t0 = time.perf_counter()
+    eval_sec_total = 0.0
     t0 = time.perf_counter()
     tokens_since_log = 0
     best_val = float("inf")
+    grad_norms_all: list[float] = []
 
     for step in range(1, tcfg.max_steps + 1):
         lr_mult = wsd_lr_multiplier(step - 1, tcfg.max_steps, tcfg.warmup_steps, tcfg.decay_steps, tcfg.min_lr_ratio)
@@ -254,18 +344,22 @@ def main() -> None:
 
         loss_accum = 0.0
         n_replay = int(round(tcfg.grad_accum_steps * extras["replay_ratio"])) if replay_loader is not None else 0
+        mb_modes = plan_microbatches(step, tcfg.max_steps, tcfg.grad_accum_steps, sched_rng)
         for micro_i in range(tcfg.grad_accum_steps):
             loader = replay_loader if (replay_loader is not None and micro_i < n_replay) else train_loader
             x, y = loader.next_batch(device)
+            mode_i = mb_modes[micro_i]
+            fn = compiled_1pass if mode_i == "1p" else (compiled_2pass_trunc if mode_i == "2t" else model)
             sync_ctx = model.no_sync() if (ddp and micro_i < tcfg.grad_accum_steps - 1) else contextlib.nullcontext()
             with sync_ctx:
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
-                    _, loss = model(x, y)
+                    _, loss = fn(x, y)
                     scaled_loss = loss / tcfg.grad_accum_steps
                 scaled_loss.backward()
             loss_accum += loss.item() / tcfg.grad_accum_steps
 
         grad_norm = torch.nn.utils.clip_grad_norm_(raw_model.parameters(), tcfg.grad_clip).item()
+        grad_norms_all.append(grad_norm)
         for opt in optimizers:
             opt.step()
 
@@ -285,7 +379,7 @@ def main() -> None:
             with metrics_path.open("a") as f:
                 f.write(
                     json.dumps(
-                        dict(step=step, train_loss=loss_accum, tok_s=tok_s, mfu=mfu, lr_mult=lr_mult, vram_gb=vram_gb)
+                        dict(step=step, train_loss=loss_accum, gnorm=grad_norm, tok_s=tok_s, mfu=mfu, lr_mult=lr_mult, vram_gb=vram_gb)
                     )
                     + "\n"
                 )
@@ -293,8 +387,10 @@ def main() -> None:
             tokens_since_log = 0
 
         if is_master and (step % tcfg.eval_interval == 0 or step == tcfg.max_steps):
+            eval_t0 = time.perf_counter()
             val_loss = evaluate(compiled, val_loader, tcfg.eval_steps, device)
             recall_acc = eval_associative_recall(raw_model, device)
+            eval_sec_total += time.perf_counter() - eval_t0
             print(
                 f"  [eval] step {step:5d} | val_loss {val_loss:.4f} | val_ppl {math.exp(min(val_loss, 20)):7.2f} "
                 f"| mqar_8 {recall_acc:5.1f}%"
@@ -318,6 +414,25 @@ def main() -> None:
             model.train()
             t0 = time.perf_counter()
             tokens_since_log = 0
+
+    if is_master:
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        train_sec = (time.perf_counter() - train_t0) - eval_sec_total
+        summary = {
+            "loop_schedule": loop_schedule,
+            "total_tokens": total_tokens,
+            "max_steps": tcfg.max_steps,
+            "compile_sec": round(compile_sec, 2),
+            "train_sec": round(train_sec, 2),
+            "eval_sec": round(eval_sec_total, 2),
+            "avg_tok_per_sec": round(total_tokens / max(train_sec, 1e-6), 1),
+            "peak_vram_gb": round(torch.cuda.max_memory_allocated() / 1e9, 3) if device.type == "cuda" else 0.0,
+            "best_val_loss": round(best_val, 5),
+            "mean_grad_norm": round(sum(grad_norms_all) / max(1, len(grad_norms_all)), 4),
+        }
+        (out_dir / "run_summary.json").write_text(json.dumps(summary, indent=2))
+        print(f"Run summary: {json.dumps(summary)}", flush=True)
 
         if is_master and step % tcfg.save_interval == 0:
             torch.save(

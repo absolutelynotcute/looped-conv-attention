@@ -182,5 +182,29 @@ Evaluated identically across 80 ClimbMix validation batches, **256 trials** each
 - **Rules out the short-range conv confound:** At **256 and 512 distractor tokens** (far beyond `GatedConv`'s receptive field, so *only* Attention can retrieve the key), both Pure Attention models score **`0.0%`** and both unlooped `12×1` Hybrids score **`0.8%`**—while **`6×2` Looped HybridConv 3:1** scores **`33.6%` at 256 tokens and `28.9%` at 512 tokens** using **only 1 Attention layer (looped twice) and 18.3M backbone parameters**.
 - **Super-additive synergy:** Neither looping alone (`6×2` Pure Attention: `0.0%` Needle) nor 3:1 HybridConv alone (`12×1` Hybrid: `0.8%` Needle-512) produces long-range zero-shot retrieval at this token budget; **bottlenecking global routing through a single weight-shared Attention layer fed by `GatedConv` local encoders** forces clean, long-range induction-head crystallization.
 
+---
+
+## Adaptive Loop-Depth & Pass-1 Gradient Truncation Pilot (`results/adaptive_depth_pilot.json`)
+
+Evaluated on **Stack-Edu FIM** (`Python` / `Rust` / `C`, 50% PSM Fill-in-the-Middle) using `small 6×2` `hybrid_conv_3_1` (`d=768`, `relu2 × 3.0`, `softcap=30`, `seq_len=1024`, Evolved Spectral-Muon, identical init/data/LR) on a single RTX 3090:
+
+| Run | GPU Time | Speed | Tokens | **2-Pass Val** | **2-Pass FIM** | **MQAR-32** | **1-Pass Val** | Loop-2 Gain |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **A: Full `6×2`** *(baseline)* | 25.8m (1545s) | 64.7k tok/s | 100.0M | 1.1464 | 1.1463 | 4.7% | 1.9171 | **-0.771** |
+| **B: Mixed 62.5% 1-pass** | 20.6m (1235s) | 81.0k tok/s | 100.0M | 1.2199 | 1.2216 | 3.1% | **1.2217** | -0.002 |
+| **C: Late 60/40** | 20.8m (1249s) | 80.1k tok/s | 100.0M | 1.2084 | 1.2076 | 3.1% | 1.2449 | -0.037 |
+| **D: Trunc50 pass-1** | 23.0m (1378s) | 72.6k tok/s | 100.0M | 1.1642 | 1.1691 | 3.1% | 1.9286 | **-0.764** |
+| **E: Combined sched** | 20.8m (1247s) | 80.2k tok/s | 100.0M | 1.2176 | 1.2244 | 3.1% | 1.2243 | -0.007 |
+| **F: Trunc100→Full** *(75/25)* | 21.4m (1284s) | 77.9k tok/s | 100.0M | 1.1615 | 1.1671 | 5.5% | 1.3939 | -0.232 |
+| **F*: Trunc100→Full (Equal Time)** | **25.8m (1550s)** | **77.7k tok/s** | **120.4M** | **1.1382** | **1.1369** | **7.0%** | 1.3768 | -0.239 |
+
+### Key Findings
+1. **Direct 1-pass supervision (`B`, `C`, `E`) collapses loop specialization:** Supervising `lm_head` directly on pass-1 outputs pulls pass-1 representations into logit space, shrinking pass-2's refinement gain from `-0.771` (`A_full`) to `-0.002` (`B_mixed`) and costing `+0.062` to `+0.074` 2-pass `val_loss`.
+2. **Pass-1 gradient truncation (`F_trunc100_late`) is a strict Pareto win at equal GPU time:** Running pass 1 under `torch.no_grad()` (while preserving the live `x0` embedding skip into pass 2) for the first 75% of training and unfreezing full 2-pass gradients for the final 25% cooldown beats `A_full` on **2-pass Code Val Loss (`1.1382` vs `1.1464`)**, **FIM Middle-Span Loss (`1.1369` vs `1.1463`)**, and **MQAR-32 (`7.0%` vs `4.7%`)** in the exact same **25.8 min** GPU budget.
+3. **`0.5B 12×2` (`d=1280`, 4096 ctx, 310.8M phys / 492.7M eff) RTX 3090 Scaling Benchmark:**
+   - `full2p` (`mb=2, accum=8`): **18,258 tok/s**, **16.42 GiB VRAM** (20B = 12.7 days)
+   - `trunc1` (`mb=2, accum=8`): **25,273 tok/s** (**+38.4% faster**), **12.06 GiB VRAM** (**-4.36 GiB VRAM**, 20B = 9.2 days)
+
+
 
 

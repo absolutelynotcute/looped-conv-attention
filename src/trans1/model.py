@@ -189,35 +189,50 @@ class NanoLM(nn.Module):
             logits = cap * torch.tanh(logits / cap)
         return logits
 
-    def forward(self, idx: torch.Tensor, targets: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor | None]:
+    def _run_one_loop(self, x: torch.Tensor, x0: torch.Tensor, rope: tuple[torch.Tensor, torch.Tensor], loop_idx: int) -> torch.Tensor:
+        if self.loop_embs is not None:
+            x = x + self.loop_embs[loop_idx].to(x.dtype)
+        v0: torch.Tensor | None = None
+        skips: list[torch.Tensor] = []
+
+        for i, block in enumerate(self.blocks):
+            if self.skip_weights is not None and i >= self.n_encoder and skips:
+                skip_idx = i - self.n_encoder
+                x = x + self.skip_weights[skip_idx].to(x.dtype) * skips.pop()
+
+            if self.resid_lambdas is not None:
+                x = self.resid_lambdas[i].to(x.dtype) * x + self.x0_lambdas[i].to(x.dtype) * x0
+
+            x, v0 = block(x, rope, v0=v0)
+
+            if self.skip_weights is not None and i < self.n_encoder:
+                skips.append(x)
+        return x
+
+    def forward(
+        self,
+        idx: torch.Tensor,
+        targets: torch.Tensor | None = None,
+        n_loops_override: int | None = None,
+        truncate_first_loop: bool = False,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
         B, T = idx.shape
         assert T <= self.cfg.seq_len, f"Sequence length {T} exceeds max {self.cfg.seq_len}"
         x = self.emb_norm(self.tok_emb(idx))
         x0 = x
         h_loop = x
         rope = (self.rope_cos, self.rope_sin)
+        active_loops = self.cfg.n_loops if n_loops_override is None else n_loops_override
 
-        for loop_idx in range(self.cfg.n_loops):
+        for loop_idx in range(active_loops):
             prev_x = x
-            if self.loop_embs is not None:
-                x = x + self.loop_embs[loop_idx].to(x.dtype)
-            v0: torch.Tensor | None = None
-            skips: list[torch.Tensor] = []
+            if truncate_first_loop and loop_idx == 0 and active_loops > 1:
+                with torch.no_grad():
+                    x = self._run_one_loop(x.detach(), x0.detach(), rope, loop_idx)
+            else:
+                x = self._run_one_loop(x, x0, rope, loop_idx)
 
-            for i, block in enumerate(self.blocks):
-                if self.skip_weights is not None and i >= self.n_encoder and skips:
-                    skip_idx = i - self.n_encoder
-                    x = x + self.skip_weights[skip_idx].to(x.dtype) * skips.pop()
-
-                if self.resid_lambdas is not None:
-                    x = self.resid_lambdas[i].to(x.dtype) * x + self.x0_lambdas[i].to(x.dtype) * x0
-
-                x, v0 = block(x, rope, v0=v0)
-
-                if self.skip_weights is not None and i < self.n_encoder:
-                    skips.append(x)
-
-            if self.loop_transition is not None and loop_idx < self.cfg.n_loops - 1:
+            if self.loop_transition is not None and loop_idx < active_loops - 1:
                 x, h_loop = self.loop_transition(x, x0, h_loop, x - prev_x)
 
         x = self.norm_f(x)

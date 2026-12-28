@@ -127,10 +127,17 @@ def parse_args():
     p.add_argument("--out-dir", type=str, default="runs/1b_looped12x2_trn2")
     p.add_argument("--s3-uri", type=str, default="", help="Optional s3://bucket/prefix for async spot backups")
     p.add_argument("--resume", action="store_true", help="Resume from latest.pt (local or S3)")
-    p.add_argument("--preset", choices=["micro", "tiny", "small", "medium", "1b"], default="1b")
+    p.add_argument("--preset", choices=["micro", "tiny", "small", "medium", "0.5b", "1b"], default="0.5b")
     p.add_argument("--mixer", type=str, default="hybrid_conv_3_1")
     p.add_argument("--n-layer", type=int, default=12)
     p.add_argument("--n-loops", type=int, default=2)
+    p.add_argument(
+        "--loop-schedule",
+        choices=["full", "trunc50", "trunc100_late"],
+        default="trunc100_late",
+        help="Pass-1 gradient truncation schedule for n_loops=2",
+    )
+    p.add_argument("--synthetic-data", action="store_true", help="Use synthetic random token batches for smoke testing")
     p.add_argument("--seq-len", type=int, default=4096)
     p.add_argument("--mlp-ratio", type=float, default=3.0)
     p.add_argument("--logit-softcap", type=float, default=30.0)
@@ -219,13 +226,18 @@ def main() -> None:
         )
         (out_dir / "config.json").write_text(json.dumps({"model": asdict(mcfg), "args": vars(args)}, indent=2))
 
-    train_loader = PackedShardLoader(args.data_dir, "train", args.micro_batch_size, args.seq_len, seed=args.seed + rank * 1009)
-    val_loader = PackedShardLoader(args.data_dir, "val", args.micro_batch_size, args.seq_len, seed=args.seed + 1)
-    replay_loader = (
-        PackedShardLoader(args.replay_data_dir, "train", args.micro_batch_size, args.seq_len, seed=args.seed + 2 + rank * 1009)
-        if args.replay_data_dir
-        else None
-    )
+    if args.synthetic_data:
+        train_loader = None
+        val_loader = None
+        replay_loader = None
+    else:
+        train_loader = PackedShardLoader(args.data_dir, "train", args.micro_batch_size, args.seq_len, seed=args.seed + rank * 1009)
+        val_loader = PackedShardLoader(args.data_dir, "val", args.micro_batch_size, args.seq_len, seed=args.seed + 1)
+        replay_loader = (
+            PackedShardLoader(args.replay_data_dir, "train", args.micro_batch_size, args.seq_len, seed=args.seed + 2 + rank * 1009)
+            if args.replay_data_dir
+            else None
+        )
 
     spot_interrupt = threading.Event()
     _start_spot_watcher(spot_interrupt, is_master)
@@ -265,11 +277,23 @@ def main() -> None:
             opt.zero_grad(set_to_none=True)
 
         loss_accum = torch.zeros((), device=device)
+        frac = (step - 1) / max(1, args.max_steps)
         for micro_i in range(args.grad_accum_steps):
-            loader = replay_loader if (replay_loader is not None and micro_i < n_replay) else train_loader
-            x, y = loader.next_batch(device)
+            if args.synthetic_data:
+                x = torch.randint(0, mcfg.vocab_size, (args.micro_batch_size, args.seq_len), device=device)
+                y = torch.randint(0, mcfg.vocab_size, (args.micro_batch_size, args.seq_len), device=device)
+            else:
+                loader = replay_loader if (replay_loader is not None and micro_i < n_replay) else train_loader
+                x, y = loader.next_batch(device)
+            trunc1 = (
+                mcfg.n_loops >= 2
+                and (
+                    (args.loop_schedule == "trunc100_late" and frac < 0.75)
+                    or (args.loop_schedule == "trunc50" and (micro_i % 2 == 0))
+                )
+            )
             with torch.autocast("xla", dtype=torch.bfloat16):
-                _, loss = model(x, y)
+                _, loss = model(x, y, truncate_first_loop=trunc1)
                 scaled = loss / args.grad_accum_steps
             scaled.backward()
             loss_accum = loss_accum + scaled.detach()
@@ -297,7 +321,7 @@ def main() -> None:
             t0 = time.perf_counter()
             tokens_since_log = 0
 
-        if step % args.eval_interval == 0 or step == args.max_steps:
+        if (not args.synthetic_data) and (step % args.eval_interval == 0 or step == args.max_steps):
             vloss = evaluate_xla(model, val_loader, args.eval_steps, device)
             if is_master:
                 print(f"  [eval] step {step:6d} | val_loss {vloss:.4f} | val_ppl {math.exp(min(vloss, 20)):7.2f}", flush=True)
