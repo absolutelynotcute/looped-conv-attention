@@ -1,0 +1,129 @@
+# Looping a Single Attention Layer Inside a 3:1 Conv–Attention Hybrid
+
+**Single-GPU (RTX 3090 @ 290 W) from-scratch pretraining experiments showing:**
+1. A **142.8M-parameter 3:1 `GatedConv`–Attention hybrid** trained on 1.05B tokens of ClimbMix beats 2019 GPT-2 Small (`val_loss = 3.042` / `val_ppl = 20.95`) in **4h 40m** (~$0.40 of electricity) with **75% less KV-cache** and **+26% faster** long-context (4096) throughput.
+2. **The Surprise Finding (2×2 Controlled Ablation):** Bottlenecking a **weight-shared looped (`6×2`)** model through **a single Attention layer** fed by cheap `GatedConv` layers (only **18.3M backbone parameters**, **83% less KV-cache**) jumps zero-shot **Needle-in-a-Haystack retrieval at 512 distractor tokens from `0.0%` → `28.9%`** (`62.5%` at 64 tokens, `52.3%` on `MQAR-32`)—whereas **both** `12×1` Pure Attention and `6×2` Looped Pure Attention score **`0.0%`** at 256 and 512 tokens.
+
+> **Read this repo two ways:**
+> - **General technologists (no LLM background needed):** Start with [Part 1: The Plain-English Explanation](#part-1-for-general-technologists).
+> - **ML / LLM researchers:** Jump straight to [Part 2: 2×2 Ablation, Architecture, Caveats & Reproduction](#part-2-for-ml--llm-researchers).
+
+---
+
+## Part 1: For General Technologists
+
+### What problem are we poking at?
+Modern AI models (Transformers) have a famous scaling headache called the **Attention / KV-cache bottleneck**:
+- Every layer of a standard Transformer compares every word to every previous word. As the prompt gets longer (say, an entire code repository), both compute and memory ("KV-cache") grow painfully fast.
+- One popular alternative is **convolutions** (like tiny sliding windows that only look at the last ~7 words). Convolutions are blazing fast and use almost zero memory—but on their own, they are **amnesiac**: they can't remember an exact variable name or fact mentioned 400 words earlier.
+- Another popular idea in 2025–2026 is **looped models** ("thinking in loops"): instead of stacking 12 unique layers, you build 6 layers and run your data through them **twice**, cutting model size in half. Unfortunately, looping a standard Transformer *still* duplicates its memory-hungry KV-cache.
+
+### What we tried on one home GPU (RTX 3090)
+We built a clean PyTorch training lab from scratch (`trans1`) and ran a 2×2 experiment on the exact same 500M tokens of clean text:
+1. **Standard Transformer** (12 Attention layers)
+2. **Looped Transformer** (6 Attention layers run twice)
+3. **3:1 Hybrid** (9 fast `GatedConv` layers + 3 Attention layers)
+4. **Looped 3:1 Hybrid** (5 `GatedConv` layers + **1 single Attention layer**, run twice)
+
+```text
+  Standard 12-Layer Transformer:        Our 6×2 Looped 3:1 Hybrid:
+  [Attn]×12  (12 KV-caches)             ┌─► [Conv] → [Conv] → [Conv] → [1× Attn] → [Conv] → [Conv] ─┐
+                                        └──────────────────── (loop 2×) ────────────────────────────┘
+                                        • 62% fewer backbone weights (18.3M vs 47.8M)
+                                        • 83% smaller KV-cache (2 passes vs 12)
+                                        • +26% faster at 4096 context
+```
+
+### Why the result is surprising
+We tested all four models on a brutal zero-shot memory test (**Needle-in-a-Haystack**): we show the model a random `Key → Value` pair, bury it under **64, 256, or 512 random distractor tokens**, then show `Key` again and ask it to output `Value`—with **zero fine-tuning** on this task.
+
+- **Standard 12-layer Transformer:** **`0.0%`** at 256 and 512 tokens.
+- **Looped 6×2 Transformer:** **`0.0%`** at 64, 256, and 512 tokens.
+- **Unlooped 3:1 Hybrid (3 Attention layers):** **`0.8%`** at 512 tokens.
+- **Looped 6×2 3:1 Hybrid (1 Attention layer):** **`62.5%`** at 64 tokens, **`33.6%`** at 256 tokens, **`28.9%`** at 512 tokens!
+
+**Why does *removing* 11 of 12 attention layers make long-range recall dramatically *better*?**
+Think of it like an engineering team: when 12 attention layers all share responsibility for both local grammar and long-range memory, each layer gets a muddy mix of jobs (especially on a modest 500M-token budget). When we hand local grammar to cheap `GatedConv` layers and force **one single weight-shared Attention layer** to handle *all* long-range routing across both loops, it has nowhere to diffuse the job—so it crystallizes into a razor-sharp long-range lookup circuit ("induction head").
+
+### Why this matters practically
+If this holds at larger scales (1B–7B+ parameters, especially for **coding** and **long-context agents**), it points toward small, cheap models that run faster, fit far longer codebases into consumer GPU memory (83% smaller KV-cache), and retrieve exact symbols/facts much more reliably.
+
+---
+
+## Part 2: For ML & LLM Researchers
+
+### 2×2 Controlled Ablation Results (`results/ablation_2x2.json`)
+All four `tiny` (`d_model=576`, `n_head=6`, `head_dim=96`, `seq_len=1024`) models were trained from scratch on **500M tokens** of `karpathy/climbmix-400b-shuffle` (`65,536` tok/step, `7,630` steps, WSD schedule, BF16 + `torch.compile`, RTX 3090 @ 290 W).
+
+Evaluated identically across **80 ClimbMix val batches (~655k tokens)**, **256 trials** each of zero-shot **MQAR** (`4, 8, 16, 32` random key-value pairs), and **128 trials** each of zero-shot **Needle-in-a-Haystack** (`64, 256, 512` random distractor tokens—well beyond `GatedConv`'s `k=7` receptive field):
+
+| Model | Backbone Params | KV Passes | `val_loss` (`ppl`) | MQAR-4 | MQAR-8 | MQAR-16 | MQAR-32 | Needle-64 | Needle-256 | Needle-512 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `12×1` Pure Attention (500M) | 47.8M | 12 | **`3.1981`** (`24.5`) | 6.6% | 13.7% | 29.3% | 23.8% | 3.9% | 0.0% | 0.0% |
+| `6×2` Looped Pure Attention (500M) | 19.9M | 12 | `3.2449` (`25.7`) | 12.1% | 20.3% | 20.3% | 13.3% | 0.0% | 0.0% | 0.0% |
+| `12×1` HybridConv 3:1 (500M) | 36.9M | 3 | `3.2170` (`25.0`) | 26.2% | 32.4% | 31.6% | 25.8% | 25.0% | 4.7% | 0.8% |
+| **`6×2` Looped HybridConv 3:1 (500M)** | **18.3M** | **2** | `3.2820` (`26.6`) | **34.8%** | **46.5%** | **52.0%** | **52.3%** | **62.5%** | **33.6%** | **28.9%** |
+| *`Small 12×1` HybridConv (1.05B)* | 65.5M | 3 | **`3.0417`** (`20.9`) | 26.2% | 35.9% | 29.7% | 19.9% | 32.0% | 1.6% | 0.8% |
+
+### Key Observations
+1. **Rules out the short-range convolution confound:** On `MQAR-8` (17 tokens), 3 stacked `k=7` conv layers have a 19-token receptive field. However, at **256 and 512 distractor tokens** (far beyond the conv receptive field), only Attention can retrieve the key—and `6×2` Looped HybridConv is the *only* model that generalizes (`33.6%` / `28.9%` vs. `0.0%` for both Pure Attention models and `0.8%` for unlooped `12×1` Hybrids).
+2. **Super-additive interaction:** Neither weight-shared looping alone (`6×2` Pure Attention: `0.0%` Needle) nor 3:1 `GatedConv`–Attention alone (`12×1` Hybrid: `0.8%` Needle-512) triggers strong long-range zero-shot induction heads at 500M tokens. Combining both creates an attention bottleneck where 3 preceding `GatedConv` layers act as local shift/pair encoders feeding a single weight-shared FlashAttention-2 layer.
+3. **Throughput & Long-Context Advantage (`micro`, `seq_len=4096`, 90s fixed wall-clock):**
+   - `hybrid_conv_3_1 (4×2 looped)`: **`4.8134` val_loss @ `169.3k tok/s`**
+   - `hybrid_conv_3_1 (8×1)`: **`4.8047` val_loss @ `166.4k tok/s`**
+   - `attention (8×1)`: `5.0787` val_loss @ `134.4k tok/s` (`-0.274` behind, `-26%` slower)
+   - `hybrid_deltanet_3_1` (`fla-org`): `5.1190` val_loss @ `103.5k tok/s` (at 1024–4096 on Ampere SM86, `torch.compile`-fused `GatedConv` outperformed chunkwise FLA kernels on wall-clock tokens/sec).
+
+### Architecture & Optimizer Details
+- **Backbone (`src/trans1/model.py`, `src/trans1/mixers.py`):** Pre-RMSNorm, RoPE, QK-Norm, ResFormer `v0` value-residual mixing, `ReLU²` MLP (`3.0×` expansion), untied zero-init `lm_head`, zero-init residual outputs (`o_proj`, `down_proj`), learnable per-layer `resid_λ` + `x0_λ` embedding skips, encoder→decoder U-Net skips, `tanh` logit soft-capping (`30.0`), and learned per-loop embeddings (`loop_embs`) when `n_loops > 1`.
+- **Token Mixer (`hybrid_conv_3_1`):** Layers `(i+1) % 4 == 0` use FlashAttention-2 (`F.scaled_dot_product_attention`); all other layers use a strictly causal depthwise `Conv1d(k=7)` with `SiLU` gating (`GatedConvMixer`).
+- **Optimizer (`src/trans1/optim.py`):** **Spectral-Muon** (discovered via `scripts/evolve_optim.py`: 5-step BF16 Newton-Schulz, Nesterov momentum `0.85 → 0.90`, spectral aspect scaling $\sqrt{\max(1, m/n)}$, `lr=0.04–0.045`) on 2D hidden matrices + fused **AdamW** (`betas=(0.8, 0.95)`) on embeddings (`0.01`) and head/scalars (`0.008`).
+
+### Honest Caveats & Open Questions
+- **Single seed:** All 500M-token cells are single-seed (`seed=42`). Multi-seed replication is needed to measure variance of induction-head emergence timing.
+- **Optimizer match across cells:** `6×2` Looped Pure Attention, `12×1` HybridConv, and `6×2` Looped HybridConv share the **exact** same optimizer (`Spectral-Muon`, `mlp_ratio=3.0`, `softcap=30`). `12×1` Pure Attention (our initial Stage-1 control) used `moonlight` Muon (`lr=0.025`, `mlp_ratio=4.0`, `softcap=15`).
+- **`val_loss` trade-off:** `6×2` Looped HybridConv (`3.2820`) trades `+0.037` val_loss vs. `6×2` Looped Pure Attention (`3.2449`) and `+0.065` vs. `12×1` HybridConv (`3.2170`) at 500M tokens. Open question: does scaling width (`small` / `1B+`) or token budget (`2B–50B`) close that `val_loss` gap while keeping the dramatic Needle/MQAR advantage?
+
+See [REPORT.md](REPORT.md) for the complete experiment log (including evolutionary search over mixers, optimizers, and cross-loop transitions).
+
+---
+
+## Reproducing Everything (Single RTX 3090 / Any CUDA GPU)
+
+```bash
+# 1. Install dependencies with uv (uses managed Python 3.12 with Python.h for Triton)
+uv sync --python-preference only-managed
+
+# 2. Stream & tokenize 500M tokens of ClimbMix (~1 GB on disk as uint16, ~2 min)
+uv run python scripts/prepare_data.py --dataset climbmix --tokens 500000000 --val-tokens 5000000
+
+# 3. Train the 6×2 Looped HybridConv 3:1 (~1.5 hrs on RTX 3090 @ 290W)
+uv run python scripts/train.py \
+  --data-dir data/climbmix --out-dir runs/tiny_sota_hybrid6x2_500m \
+  --preset tiny --mixer hybrid_conv_3_1 --n-layer 6 --n-loops 2 \
+  --mlp-ratio 3.0 --logit-softcap 30.0 --scale-mode spectral \
+  --muon-lr 0.045 --muon-mom-end 0.9 --emb-lr 0.01 --head-lr 0.008 \
+  --micro-batch-size 8 --grad-accum-steps 8 --max-steps 7630 \
+  --warmup-steps 200 --decay-steps 1000 --save-interval 999999
+
+# 4. Train the matched 6×2 Looped Pure Attention control
+uv run python scripts/train.py \
+  --data-dir data/climbmix --out-dir runs/tiny_sota_attn6x2_500m \
+  --preset tiny --mixer attention --n-layer 6 --n-loops 2 \
+  --mlp-ratio 3.0 --logit-softcap 30.0 --scale-mode spectral \
+  --muon-lr 0.045 --muon-mom-end 0.9 --emb-lr 0.01 --head-lr 0.008 \
+  --micro-batch-size 8 --grad-accum-steps 8 --max-steps 7630 \
+  --warmup-steps 200 --decay-steps 1000 --save-interval 999999
+
+# 5. Run the unified MQAR (4/8/16/32) + Needle-in-a-Haystack (64/256/512) evaluator
+uv run python scripts/eval_ablation.py
+```
+
+### Repo Layout
+- `src/trans1/model.py` — `NanoLM` with U-Net/x0/v0 skips, `ReLU²`/SwiGLU/MoE MLPs, looped depth (`n_loops`), logit soft-capping
+- `src/trans1/mixers.py` — Swappable `TokenMixer` (`attention`, `gated_conv`, `hybrid_conv_3_1`, `HyperConv`, `EMAGatedConv`, FLA `GatedDeltaNet`/`GLA`/`KimiDelta`)
+- `src/trans1/optim.py` — `Muon` (`spectral`/`moonlight`/`rms`, `NorMuon`, `Cautious`) + fused `AdamW` + WSD schedule
+- `scripts/train.py`, `scripts/bench.py`, `scripts/eval_ablation.py` — Pretraining, fixed-wall-clock benchmarking, and 2×2 evaluation
+- `scripts/sft.py`, `scripts/chat.py` — Assistant-masked Chat-SFT (`smol-smoltalk`) and streaming terminal chat REPL
+- `scripts/evolve*.py` — Evolutionary search harnesses (hyperparameters, compositional mixer DAGs, optimizers, and cross-loop transitions)
+- `results/ablation_2x2.json`, `REPORT.md` — Raw ablation metrics and full lab log

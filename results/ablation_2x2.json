@@ -1,0 +1,72 @@
+[
+  {
+    "label": "12x1 Pure Attn (500M)",
+    "backbone_m": 47.79,
+    "kv_passes": 12,
+    "val_loss": 3.1981,
+    "val_ppl": 24.48,
+    "mqar_4": 6.6,
+    "mqar_8": 13.7,
+    "mqar_16": 29.3,
+    "mqar_32": 23.8,
+    "needle_64": 3.9,
+    "needle_256": 0.0,
+    "needle_512": 0.0
+  },
+  {
+    "label": "6x2 Looped Attn (500M)",
+    "backbone_m": 19.92,
+    "kv_passes": 12,
+    "val_loss": 3.2449,
+    "val_ppl": 25.66,
+    "mqar_4": 12.1,
+    "mqar_8": 20.3,
+    "mqar_16": 20.3,
+    "mqar_32": 13.3,
+    "needle_64": 0.0,
+    "needle_256": 0.0,
+    "needle_512": 0.0
+  },
+  {
+    "label": "12x1 HybridConv 3:1 (500M)",
+    "backbone_m": 36.88,
+    "kv_passes": 3,
+    "val_loss": 3.217,
+    "val_ppl": 24.95,
+    "mqar_4": 26.2,
+    "mqar_8": 32.4,
+    "mqar_16": 31.6,
+    "mqar_32": 25.8,
+    "needle_64": 25.0,
+    "needle_256": 4.7,
+    "needle_512": 0.8
+  },
+  {
+    "label": "6x2 Looped HybridConv (500M)",
+    "backbone_m": 18.28,
+    "kv_passes": 2,
+    "val_loss": 3.282,
+    "val_ppl": 26.63,
+    "mqar_4": 34.8,
+    "mqar_8": 46.5,
+    "mqar_16": 52.0,
+    "mqar_32": 52.3,
+    "needle_64": 62.5,
+    "needle_256": 33.6,
+    "needle_512": 28.9
+  },
+  {
+    "label": "Small 12x1 HybridConv (1.05B)",
+    "backbone_m": 65.54,
+    "kv_passes": 3,
+    "val_loss": 3.0417,
+    "val_ppl": 20.94,
+    "mqar_4": 26.2,
+    "mqar_8": 35.9,
+    "mqar_16": 29.7,
+    "mqar_32": 19.9,
+    "needle_64": 32.0,
+    "needle_256": 1.6,
+    "needle_512": 0.8
+  }
+]
