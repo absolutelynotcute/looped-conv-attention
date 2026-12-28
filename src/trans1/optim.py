@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import math
+import os
 
 import torch
 from torch.optim import AdamW, Optimizer
 
 
-@torch.compile
-def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int = 5) -> torch.Tensor:
+def _zeropower_ns5_eager(G: torch.Tensor, steps: int = 5) -> torch.Tensor:
     """
     Newton-Schulz iteration to compute the zeroth power / orthogonalization of G in BF16.
     Coefficients from Keller Jordan's Muon / modded-nanogpt.
@@ -26,6 +26,16 @@ def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int = 5) -> torch.Tensor
     if transposed:
         X = X.T
     return X
+
+
+_zeropower_ns5_compiled = torch.compile(_zeropower_ns5_eager)
+
+
+def zeropower_via_newtonschulz5(G: torch.Tensor, steps: int = 5) -> torch.Tensor:
+    """Use Triton-compiled NS5 on CUDA, and eager pure-PyTorch NS5 on Trainium/XLA/CPU."""
+    if G.is_cuda and not os.environ.get("TRANS1_NO_COMPILE"):
+        return _zeropower_ns5_compiled(G, steps=steps)
+    return _zeropower_ns5_eager(G, steps=steps)
 
 
 class Muon(Optimizer):

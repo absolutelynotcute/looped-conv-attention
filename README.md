@@ -137,6 +137,17 @@ uv run torchrun --nproc_per_node=8 scripts/train.py \
   --micro-batch-size 8 --grad-accum-steps 4 --max-steps 20000
 ```
 
+### Scaling to **1B** on AWS Trainium2 (`trn2.3xlarge` / `trn2.48xlarge` Spot)
+Because `hybrid_conv_3_1` + Spectral-Muon are **100% pure PyTorch** (zero CUDA/Triton deps), `scripts/train_trn2.py` + `scripts/run_trn2.sh` run natively on AWS Deep Learning AMI Neuron (PyTorch/XLA) with **15-min async S3 checkpointing**, `--resume`, and an **EC2 2-minute spot-interruption watcher**:
+
+```bash
+# 1. Smoke-test on a cheap 1-chip trn2.3xlarge (4 NeuronCores) first:
+NPROC=4 S3_URI=s3://your-bucket/looped-conv-1b MAX_STEPS=100 ./scripts/run_trn2.sh
+
+# 2. Full 20B-token 1B Looped 12×2 run on trn2.48xlarge (64 NeuronCores, ~5-7 hrs):
+NPROC=64 S3_URI=s3://your-bucket/looped-conv-1b MAX_STEPS=38150 ./scripts/run_trn2.sh
+```
+
 ### Repo Layout
 - `src/trans1/model.py` — `NanoLM` with U-Net/x0/v0 skips, `ReLU²`/SwiGLU/MoE MLPs, looped depth (`n_loops`), logit soft-capping
 - `src/trans1/mixers.py` — Swappable `TokenMixer` (`attention`, `gated_conv`, `hybrid_conv_3_1`, `HyperConv`, `EMAGatedConv`, FLA `GatedDeltaNet`/`GLA`/`KimiDelta`)
