@@ -36,7 +36,7 @@ from trans1.rlvr_verifier import VerifyConfig, verify_batch
 
 
 def format_prompt(task: dict[str, Any]) -> str:
-    return f"User: {task['prompt']}\n\nAssistant:\n"
+    return f"User: {task['prompt']}\nAssistant:"
 
 
 @torch.no_grad()
@@ -106,8 +106,8 @@ def compute_token_logprobs_and_entropy(
     model: NanoLM, seq: torch.Tensor, mask: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute per-token log p(x_{t+1} | x_{<=t}) and policy entropy over masked positions."""
-    x = seq[:, :-1]
-    y = seq[:, 1:]
+    x = seq[:, :-1].contiguous()
+    y = seq[:, 1:].contiguous()
     m = mask[:, 1:]
     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=seq.device.type == "cuda"):
         logits, _ = model(x, targets=y)
