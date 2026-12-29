@@ -16,7 +16,9 @@ class UnifiedTokenizer:
                 raise FileNotFoundError(f"Tokenizer file not found: {p}")
             self._hf = Tokenizer.from_file(str(p))
             self._tt = None
-            self.vocab_size = int(self._hf.get_vocab_size())
+            self.vocab_size = int(
+                self._hf.get_vocab_size() if hasattr(self._hf, "get_vocab_size") else len(self._hf.get_vocab())
+            )
             eot = self._hf.token_to_id("<|endoftext|>")
             self.eot_id = int(eot) if eot is not None else 0
         else:
