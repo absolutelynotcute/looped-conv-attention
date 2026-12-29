@@ -3,6 +3,7 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint as grad_ckpt
 
 from .config import ModelConfig
 from .mixers import build_mixer, precompute_rope
@@ -109,6 +110,7 @@ class NanoLM(nn.Module):
     def __init__(self, cfg: ModelConfig):
         super().__init__()
         self.cfg = cfg
+        self.grad_checkpoint = False
         self.tok_emb = nn.Embedding(cfg.vocab_size, cfg.d_model)
         self.emb_norm = nn.RMSNorm(cfg.d_model, eps=cfg.norm_eps)
         self.blocks = nn.ModuleList([Block(cfg, i) for i in range(cfg.n_layer)])
@@ -203,7 +205,10 @@ class NanoLM(nn.Module):
             if self.resid_lambdas is not None:
                 x = self.resid_lambdas[i].to(x.dtype) * x + self.x0_lambdas[i].to(x.dtype) * x0
 
-            x, v0 = block(x, rope, v0=v0)
+            if self.grad_checkpoint and self.training and torch.is_grad_enabled():
+                x, v0 = grad_ckpt(block, x, rope, v0, use_reentrant=False)
+            else:
+                x, v0 = block(x, rope, v0=v0)
 
             if self.skip_weights is not None and i < self.n_encoder:
                 skips.append(x)

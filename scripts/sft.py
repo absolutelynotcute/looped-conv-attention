@@ -19,7 +19,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-import tiktoken
 import torch
 from datasets import load_dataset
 from tqdm import tqdm
@@ -27,12 +26,13 @@ from tqdm import tqdm
 from trans1.config import ModelConfig
 from trans1.model import NanoLM
 from trans1.optim import build_optimizers
+from trans1.tokenizer import UnifiedTokenizer, load_tokenizer
 
 
 def _tokenize_conversation(
     msgs: list[dict],
     max_seq_len: int,
-    enc: tiktoken.Encoding,
+    enc: UnifiedTokenizer,
     eot: int,
 ) -> tuple[list[int], list[int]] | None:
     tokens: list[int] = []
@@ -47,19 +47,19 @@ def _tokenize_conversation(
         if role == "system":
             if not content:
                 continue
-            prefix = enc.encode_ordinary(f"System: {content}\n")
+            prefix = enc.encode(f"System: {content}\n")
             tokens.extend(prefix)
             mask.extend([False] * len(prefix))
         elif role == "user":
             if not content:
                 continue
-            u_toks = enc.encode_ordinary(f"User: {content}\nAssistant:")
+            u_toks = enc.encode(f"User: {content}\nAssistant:")
             tokens.extend(u_toks)
             mask.extend([False] * len(u_toks))
         elif role == "tool":
             tname = msg.get("name") or "tool"
             body = content if content.startswith("<tool_result") else f'<tool_result name="{tname}">\n{content}\n</tool_result>'
-            u_toks = enc.encode_ordinary(f"User: {body}\nAssistant:")
+            u_toks = enc.encode(f"User: {body}\nAssistant:")
             tokens.extend(u_toks)
             mask.extend([False] * len(u_toks))
         elif role == "assistant":
@@ -74,10 +74,10 @@ def _tokenize_conversation(
             full_asst = "\n\n".join(parts).strip()
             if not full_asst:
                 continue
-            a_toks = enc.encode_ordinary(f" {full_asst}") + [eot]
+            a_toks = enc.encode(f" {full_asst}") + [eot]
             tokens.extend(a_toks)
             mask.extend([True] * len(a_toks))
-            nl = enc.encode_ordinary("\n")
+            nl = enc.encode("\n")
             tokens.extend(nl)
             mask.extend([False] * len(nl))
             valid = True
@@ -92,10 +92,10 @@ def _tokenize_conversation(
 def load_local_sft_examples(
     jsonl_path: str,
     max_seq_len: int,
-    enc: tiktoken.Encoding,
+    enc: UnifiedTokenizer,
     upsample: int = 1,
 ) -> list[tuple[list[int], list[int]]]:
-    eot = enc._special_tokens["<|endoftext|>"]
+    eot = enc.eot_id
     out: list[tuple[list[int], list[int]]] = []
     skipped = 0
     with open(jsonl_path, encoding="utf-8") as f:
@@ -115,12 +115,12 @@ def load_local_sft_examples(
 def build_sft_examples(
     max_examples: int,
     max_seq_len: int,
-    enc: tiktoken.Encoding,
+    enc: UnifiedTokenizer,
 ) -> list[tuple[list[int], list[int]]]:
     """Stream & tokenize chat conversations into (input_ids, target_ids) with -100 masking."""
     if max_examples <= 0:
         return []
-    eot = enc._special_tokens["<|endoftext|>"]
+    eot = enc.eot_id
     ds = load_dataset("HuggingFaceTB/smol-smoltalk", split="train", streaming=True)
 
     examples: list[tuple[list[int], list[int]]] = []
@@ -177,6 +177,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description="Assistant-masked Chat-SFT for trans1.")
     p.add_argument("--ckpt", type=str, default="runs/small_grand_finale_1b/best.pt")
     p.add_argument("--out-dir", type=str, default="runs/small_grand_finale_sft")
+    p.add_argument("--tokenizer-path", type=str, default="", help="Optional custom HF tokenizers JSON path")
     p.add_argument("--local-jsonl", type=str, default="", help="Optional curated coding SFT JSONL")
     p.add_argument("--local-val-jsonl", type=str, default="", help="Optional curated coding SFT val JSONL")
     p.add_argument("--local-upsample", type=int, default=2, help="Upsample factor for local coding SFT")
@@ -206,8 +207,8 @@ def main() -> None:
     model.load_state_dict(ckpt["model"])
     print(f"Loaded {mcfg.mixer} ({model.num_parameters() / 1e6:.2f}M params, pretrain val_loss={ckpt.get('val_loss', 'n/a')})")
 
-    enc = tiktoken.get_encoding("gpt2")
-    eot = enc._special_tokens["<|endoftext|>"]
+    enc = load_tokenizer(args.tokenizer_path, ckpt=ckpt)
+    eot = enc.eot_id
 
     chat_examples = build_sft_examples(args.examples, mcfg.seq_len, enc)
     rng = random.Random(args.seed)
@@ -300,7 +301,13 @@ def main() -> None:
                 if vloss < best_val:
                     best_val = vloss
                     torch.save(
-                        {"step": global_step, "model": model.state_dict(), "mcfg": ckpt["mcfg"], "val_loss": vloss},
+                        {
+                            "step": global_step,
+                            "model": model.state_dict(),
+                            "mcfg": ckpt["mcfg"],
+                            "val_loss": vloss,
+                            "tokenizer_path": enc.tokenizer_path,
+                        },
                         out_dir / "best.pt",
                     )
 

@@ -26,13 +26,13 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-import tiktoken
 import torch
 import torch.nn.functional as F
 
 from trans1.config import ModelConfig
 from trans1.model import NanoLM
 from trans1.rlvr_verifier import VerifyConfig, verify_batch
+from trans1.tokenizer import load_tokenizer
 
 
 def format_prompt(task: dict[str, Any]) -> str:
@@ -122,6 +122,7 @@ def compute_token_logprobs_and_entropy(
 def main() -> None:
     ap = argparse.ArgumentParser(description="DAPO RLVR trainer for trans1 coding models.")
     ap.add_argument("--init-from", required=True, help="SFT/pretrained trans1 checkpoint (best.pt)")
+    ap.add_argument("--tokenizer-path", default="", help="Optional custom HF tokenizers JSON path")
     ap.add_argument("--tasks", default="/run/media/tim/New Volume/training-data/rlvr_tasks/rlvr_train.jsonl")
     ap.add_argument("--out-dir", default="runs/rlvr_dapo")
     ap.add_argument("--steps", type=int, default=200)
@@ -151,8 +152,8 @@ def main() -> None:
     if not tasks:
         raise RuntimeError(f"No tasks found in {args.tasks}")
 
-    enc = tiktoken.get_encoding("gpt2")
-    eot_id = enc._special_tokens["<|endoftext|>"]
+    enc = load_tokenizer(args.tokenizer_path, ckpt=ckpt)
+    eot_id = enc.eot_id
     vcfg = VerifyConfig()
 
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, betas=(0.9, 0.95), weight_decay=0.01)
@@ -176,7 +177,7 @@ def main() -> None:
         while len(groups) < args.prompts_per_step and attempted_prompts < max_attempts:
             task = rng.choice(tasks)
             attempted_prompts += 1
-            p_ids = enc.encode_ordinary(format_prompt(task))
+            p_ids = enc.encode(format_prompt(task))
             seq, mask, lens, hit_max = sample_rollouts(
                 model, p_ids, args.group_size, args.max_new_tokens, args.temperature, args.top_p, eot_id, device
             )
@@ -258,7 +259,10 @@ def main() -> None:
 
         if pass1 > best_pass:
             best_pass = pass1
-            torch.save({"step": step, "model": model.state_dict(), "mcfg": asdict(mcfg), "pass_at_1": pass1}, out_dir / "best_rlvr.pt")
+            torch.save(
+                {"step": step, "model": model.state_dict(), "mcfg": asdict(mcfg), "pass_at_1": pass1, "tokenizer_path": enc.tokenizer_path},
+                out_dir / "best_rlvr.pt",
+            )
 
 
 if __name__ == "__main__":

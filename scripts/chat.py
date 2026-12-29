@@ -14,25 +14,26 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-import tiktoken
 import torch
 import torch.nn.functional as F
 
 from trans1.config import ModelConfig
 from trans1.model import NanoLM
+from trans1.tokenizer import UnifiedTokenizer, load_tokenizer
 
 
 @torch.no_grad()
 def stream_reply(
     model: NanoLM,
     prompt_ids: list[int],
-    enc: tiktoken.Encoding,
+    enc: UnifiedTokenizer,
     device: torch.device,
     max_new_tokens: int = 220,
     temperature: float = 0.7,
     top_k: int = 40,
+    rep_penalty: float = 1.1,
 ) -> tuple[str, list[int]]:
-    eot = enc._special_tokens["<|endoftext|>"]
+    eot = enc.eot_id
     idx = torch.tensor([prompt_ids[-model.cfg.seq_len :]], dtype=torch.long, device=device)
     gen_ids: list[int] = []
     printed = ""
@@ -41,7 +42,12 @@ def stream_reply(
         idx_cond = idx[:, -model.cfg.seq_len :]
         with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
             logits, _ = model(idx_cond)
-        logits = logits[:, -1, :] / max(temperature, 1e-5)
+        logits = logits[:, -1, :].float()
+        if rep_penalty > 1.0 and gen_ids:
+            seen = torch.tensor(list(set(gen_ids[-128:])), dtype=torch.long, device=device)
+            seen_logits = logits[0, seen]
+            logits[0, seen] = torch.where(seen_logits > 0, seen_logits / rep_penalty, seen_logits * rep_penalty)
+        logits = logits / max(temperature, 1e-5)
         if top_k > 0:
             v, _ = torch.topk(logits, min(top_k, logits.size(-1)))
             logits[logits < v[:, [-1]]] = float("-inf")
@@ -65,8 +71,10 @@ def stream_reply(
 def main() -> None:
     p = argparse.ArgumentParser(description="Chat with your trans1 SFT hybrid model.")
     p.add_argument("--ckpt", type=str, default="runs/small_grand_finale_sft/best.pt")
+    p.add_argument("--tokenizer-path", type=str, default="", help="Optional custom HF tokenizers JSON path")
     p.add_argument("--temp", type=float, default=0.7)
     p.add_argument("--top-k", type=int, default=40)
+    p.add_argument("--rep-penalty", type=float, default=1.1)
     p.add_argument("--max-tokens", type=int, default=220)
     args = p.parse_args()
 
@@ -75,10 +83,10 @@ def main() -> None:
     mcfg = ModelConfig(**ckpt["mcfg"])
     model = NanoLM(mcfg).to(device).eval()
     model.load_state_dict(ckpt["model"])
-    enc = tiktoken.get_encoding("gpt2")
-    eot = enc._special_tokens["<|endoftext|>"]
+    enc = load_tokenizer(args.tokenizer_path, ckpt=ckpt)
+    eot = enc.eot_id
 
-    print(f"Loaded {args.ckpt} ({mcfg.mixer}, {model.num_parameters() / 1e6:.1f}M params)")
+    print(f"Loaded {args.ckpt} ({mcfg.mixer}, {model.num_parameters() / 1e6:.1f}M params, vocab={mcfg.vocab_size})")
     print("Type your message, '/reset' to clear history, or 'quit' to exit.\n")
 
     history_ids: list[int] = []
@@ -97,7 +105,7 @@ def main() -> None:
             print("[Conversation cleared]\n")
             continue
 
-        turn_ids = enc.encode_ordinary(f"User: {user_msg}\nAssistant:")
+        turn_ids = enc.encode(f"User: {user_msg}\nAssistant:")
         history_ids.extend(turn_ids)
 
         print("Bot> ", end="", flush=True)
@@ -109,8 +117,9 @@ def main() -> None:
             max_new_tokens=args.max_tokens,
             temperature=args.temp,
             top_k=args.top_k,
+            rep_penalty=args.rep_penalty,
         )
-        history_ids.extend(reply_ids + [eot] + enc.encode_ordinary("\n"))
+        history_ids.extend(reply_ids + [eot] + enc.encode("\n"))
         print()
 
 

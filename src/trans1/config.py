@@ -49,6 +49,8 @@ MODEL_PRESETS: dict[str, dict] = {
     "medium": dict(n_layer=24, n_head=16, n_kv_head=16, d_model=1024, seq_len=2048),
     # ~311M physical / ~493M effective at 12x2 looped (IDEAS.txt 0.5B proposal for RTX 3090)
     "0.5b": dict(n_layer=12, n_head=10, n_kv_head=10, d_model=1280, seq_len=4096),
+    # ~681M physical / ~1.24B effective at 16x2 looped (Lua 5.5 specialist 32k BPE; fits 3090 24GB train & 3060 8GB BF16)
+    "lualoop-1.2b": dict(n_layer=16, n_head=14, n_kv_head=14, d_model=1792, seq_len=4096, vocab_size=32768),
     # ~1B params (e.g. 24x1 unlooped or 12x2 looped on H100 cluster)
     "1b": dict(n_layer=24, n_head=16, n_kv_head=16, d_model=1792, seq_len=4096),
 }

@@ -14,6 +14,7 @@ import json
 import math
 import os
 import random
+import signal
 import sys
 import time
 from dataclasses import asdict
@@ -21,15 +22,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-import tiktoken
 import torch
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel as DDP
 
-from trans1.config import TrainConfig, get_model_config
+from trans1.config import ModelConfig, TrainConfig, get_model_config
 from trans1.data import PackedShardLoader, eval_associative_recall
 from trans1.model import NanoLM
 from trans1.optim import Muon, build_optimizers, muon_momentum_schedule, wsd_lr_multiplier
+from trans1.tokenizer import load_tokenizer
 
 
 @torch.no_grad()
@@ -52,9 +53,13 @@ def parse_args() -> TrainConfig:
     p.add_argument("--data-dir", type=str, default=defaults.data_dir)
     p.add_argument("--replay-data-dir", type=str, default="", help="Optional replay dataset dir for Continual Pretraining")
     p.add_argument("--replay-ratio", type=float, default=0.25, help="Fraction of batches drawn from replay-data-dir")
-    p.add_argument("--init-from", type=str, default="", help="Optional checkpoint path to initialize weights for CPT")
+    p.add_argument("--init-from", type=str, default="", help="Optional checkpoint path to initialize weights for CPT/cooldown")
+    p.add_argument("--resume", type=str, default="", help="Resume training (weights + optimizer + step) from checkpoint")
+    p.add_argument("--tokenizer-path", type=str, default="", help="Optional custom HF tokenizers JSON path (default: GPT-2)")
+    p.add_argument("--vocab-size", type=int, default=None, help="Optional vocab size override (auto-inferred from tokenizer)")
+    p.add_argument("--sample-prompt", type=str, default="", help="Prompt for periodic qualitative text samples")
     p.add_argument("--out-dir", type=str, default=defaults.out_dir)
-    p.add_argument("--preset", choices=["micro", "tiny", "small", "medium", "0.5b", "1b"], default=defaults.preset)
+    p.add_argument("--preset", choices=["micro", "tiny", "small", "medium", "0.5b", "lualoop-1.2b", "1b"], default=defaults.preset)
     p.add_argument("--mixer", type=str, default=defaults.mixer)
     p.add_argument("--n-layer", type=int, default=None)
     p.add_argument("--n-loops", type=int, default=1)
@@ -90,6 +95,8 @@ def parse_args() -> TrainConfig:
     p.add_argument("--eval-steps", type=int, default=defaults.eval_steps)
     p.add_argument("--save-interval", type=int, default=defaults.save_interval)
     p.add_argument("--no-compile", action="store_true")
+    p.add_argument("--grad-checkpoint", action="store_true", help="Enable per-block activation checkpointing (saves ~40-50% VRAM)")
+    p.add_argument("--max-wall-hours", type=float, default=0.0, help="Optional hard wall-clock cap in hours (gracefully saves latest.pt and exits)")
     p.add_argument("--seed", type=int, default=defaults.seed)
     a = p.parse_args()
     cfg = TrainConfig(
@@ -117,6 +124,10 @@ def parse_args() -> TrainConfig:
     )
     extras = dict(
         init_from=a.init_from,
+        resume=a.resume,
+        tokenizer_path=a.tokenizer_path,
+        vocab_size=a.vocab_size,
+        sample_prompt=a.sample_prompt,
         replay_data_dir=a.replay_data_dir,
         replay_ratio=a.replay_ratio,
         n_layer=a.n_layer,
@@ -132,6 +143,8 @@ def parse_args() -> TrainConfig:
         normuon=a.normuon,
         nesterov=not a.no_nesterov,
         scale_mode=a.scale_mode,
+        grad_checkpoint=a.grad_checkpoint,
+        max_wall_hours=a.max_wall_hours,
     )
     return cfg, extras
 
@@ -176,18 +189,31 @@ def main() -> None:
     )
     if extras["n_layer"] is not None:
         m_overrides["n_layer"] = extras["n_layer"]
-    if extras["init_from"]:
-        ckpt = torch.load(extras["init_from"], map_location="cpu", weights_only=True)
-        mcfg = get_model_config(tcfg.preset, **m_overrides)
-        # Preserve exact architecture from pretrained checkpoint
-        from trans1.config import ModelConfig
-        mcfg = ModelConfig(**ckpt["mcfg"])
+    if extras["vocab_size"] is not None:
+        m_overrides["vocab_size"] = extras["vocab_size"]
+
+    resume_ckpt = None
+    init_ckpt = None
+    if extras["resume"]:
+        resume_ckpt = torch.load(extras["resume"], map_location="cpu", weights_only=False)
+        mcfg = ModelConfig(**resume_ckpt["mcfg"])
         raw_model = NanoLM(mcfg).to(device)
-        raw_model.load_state_dict(ckpt["model"])
-        print(f"Initialized weights from {extras['init_from']} (prev val_loss={ckpt.get('val_loss', 'n/a')})")
+        raw_model.load_state_dict(resume_ckpt["model"])
+        if is_master:
+            print(f"Resumed weights from {extras['resume']} (step={resume_ckpt.get('step', 0)}, val_loss={resume_ckpt.get('val_loss', 'n/a')})")
+    elif extras["init_from"]:
+        init_ckpt = torch.load(extras["init_from"], map_location="cpu", weights_only=False)
+        mcfg = ModelConfig(**init_ckpt["mcfg"])
+        raw_model = NanoLM(mcfg).to(device)
+        raw_model.load_state_dict(init_ckpt["model"])
+        if is_master:
+            print(f"Initialized weights from {extras['init_from']} (prev val_loss={init_ckpt.get('val_loss', 'n/a')})")
     else:
+        if extras["tokenizer_path"] and "vocab_size" not in m_overrides:
+            m_overrides["vocab_size"] = load_tokenizer(extras["tokenizer_path"]).vocab_size
         mcfg = get_model_config(tcfg.preset, **m_overrides)
         raw_model = NanoLM(mcfg).to(device)
+    raw_model.grad_checkpoint = bool(extras["grad_checkpoint"])
 
     tokens_per_step = tcfg.micro_batch_size * tcfg.grad_accum_steps * tcfg.seq_len * world_size
     total_tokens = tokens_per_step * tcfg.max_steps
@@ -204,21 +230,15 @@ def main() -> None:
         )
 
     loop_schedule = extras["loop_schedule"]
-    if tcfg.compile and device.type == "cuda":
-        compiled_2pass = torch.compile(raw_model)
-        def _fwd_1pass(idx: torch.Tensor, y: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
-            return raw_model(idx, y, n_loops_override=1)
-        def _fwd_2pass_trunc(idx: torch.Tensor, y: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
-            return raw_model(idx, y, n_loops_override=2, truncate_first_loop=True)
-        compiled_1pass = torch.compile(_fwd_1pass)
-        compiled_2pass_trunc = torch.compile(_fwd_2pass_trunc)
-    else:
-        compiled_2pass = raw_model
-        compiled_1pass = lambda idx, y: raw_model(idx, y, n_loops_override=1)
-        compiled_2pass_trunc = lambda idx, y: raw_model(idx, y, n_loops_override=2, truncate_first_loop=True)
+    compiled: torch.nn.Module = torch.compile(raw_model) if (tcfg.compile and device.type == "cuda") else raw_model
+    model: torch.nn.Module = DDP(compiled, device_ids=[local_rank]) if ddp else compiled
 
-    compiled: torch.nn.Module = compiled_2pass
-    model: torch.nn.Module = DDP(compiled_2pass, device_ids=[local_rank]) if ddp else compiled_2pass
+    def forward_mode(x: torch.Tensor, y: torch.Tensor, mode: str) -> tuple[torch.Tensor, torch.Tensor | None]:
+        if mode == "1p":
+            return model(x, y, n_loops_override=1)
+        if mode == "2t":
+            return model(x, y, n_loops_override=2, truncate_first_loop=True)
+        return model(x, y)
 
     def plan_microbatches(step_idx: int, max_steps: int, grad_accum: int, rng: random.Random) -> list[str]:
         """Return per-microbatch forward mode: '2p', '1p', or '2t' (pass-1 truncated)."""
@@ -286,12 +306,29 @@ def main() -> None:
     )
     base_lrs = [[g["lr"] for g in opt.param_groups] for opt in optimizers]
 
+    start_step = 0
+    best_val = float("inf")
+    if resume_ckpt is not None:
+        if "optimizers" in resume_ckpt and len(resume_ckpt["optimizers"]) == len(optimizers):
+            for opt, sd in zip(optimizers, resume_ckpt["optimizers"]):
+                opt.load_state_dict(sd)
+            if is_master:
+                print(f"Restored optimizer state ({len(optimizers)} optimizers)")
+        start_step = int(resume_ckpt.get("step", 0))
+        if isinstance(resume_ckpt.get("val_loss"), (int, float)):
+            best_val = float(resume_ckpt["val_loss"])
+
+    enc = load_tokenizer(extras["tokenizer_path"], ckpt=(resume_ckpt or init_ckpt))
+    sample_prompt = extras["sample_prompt"] or tcfg.sample_prompt
+
     if is_master:
         (out_dir / "config.json").write_text(
-            json.dumps({"model": asdict(mcfg), "train": asdict(tcfg), "loop_schedule": loop_schedule}, indent=2)
+            json.dumps(
+                {"model": asdict(mcfg), "train": asdict(tcfg), "loop_schedule": loop_schedule, "tokenizer_path": enc.tokenizer_path},
+                indent=2,
+            )
         )
     metrics_path = out_dir / "metrics.jsonl"
-    enc = tiktoken.get_encoding("gpt2")
 
     # Warm up active compiled forward paths and record compile time separately (does not alter weights)
     compile_t0 = time.perf_counter()
@@ -308,10 +345,11 @@ def main() -> None:
             opt.zero_grad(set_to_none=True)
         raw_model.train()
         for m_name in sorted(active_modes):
-            fn = compiled_1pass if m_name == "1p" else (compiled_2pass_trunc if m_name == "2t" else compiled_2pass)
-            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=True):
-                _, dloss = fn(dummy_x, dummy_y)
-            dloss.backward()
+            sync_ctx = model.no_sync() if ddp else contextlib.nullcontext()
+            with sync_ctx:
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=True):
+                    _, dloss = forward_mode(dummy_x, dummy_y, m_name)
+                dloss.backward()
         for opt in optimizers:
             opt.zero_grad(set_to_none=True)
         torch.cuda.synchronize()
@@ -325,10 +363,19 @@ def main() -> None:
     eval_sec_total = 0.0
     t0 = time.perf_counter()
     tokens_since_log = 0
-    best_val = float("inf")
     grad_norms_all: list[float] = []
+    step = start_step
+    stop_requested = False
+    wall_deadline = (time.perf_counter() + extras["max_wall_hours"] * 3600.0) if extras["max_wall_hours"] > 0 else None
 
-    for step in range(1, tcfg.max_steps + 1):
+    def _handle_stop(signum: int, _frame: object) -> None:
+        nonlocal stop_requested
+        stop_requested = True
+
+    signal.signal(signal.SIGTERM, _handle_stop)
+    signal.signal(signal.SIGINT, _handle_stop)
+
+    for step in range(start_step + 1, tcfg.max_steps + 1):
         lr_mult = wsd_lr_multiplier(step - 1, tcfg.max_steps, tcfg.warmup_steps, tcfg.decay_steps, tcfg.min_lr_ratio)
         muon_mom = muon_momentum_schedule(
             step - 1, tcfg.muon_momentum_start, tcfg.muon_momentum_end, tcfg.muon_momentum_warmup
@@ -349,11 +396,10 @@ def main() -> None:
             loader = replay_loader if (replay_loader is not None and micro_i < n_replay) else train_loader
             x, y = loader.next_batch(device)
             mode_i = mb_modes[micro_i]
-            fn = compiled_1pass if mode_i == "1p" else (compiled_2pass_trunc if mode_i == "2t" else model)
             sync_ctx = model.no_sync() if (ddp and micro_i < tcfg.grad_accum_steps - 1) else contextlib.nullcontext()
             with sync_ctx:
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
-                    _, loss = fn(x, y)
+                    _, loss = forward_mode(x, y, mode_i)
                     scaled_loss = loss / tcfg.grad_accum_steps
                 scaled_loss.backward()
             loss_accum += loss.item() / tcfg.grad_accum_steps
@@ -401,12 +447,18 @@ def main() -> None:
             if val_loss < best_val:
                 best_val = val_loss
                 torch.save(
-                    {"step": step, "model": raw_model.state_dict(), "mcfg": asdict(mcfg), "val_loss": val_loss},
+                    {
+                        "step": step,
+                        "model": raw_model.state_dict(),
+                        "mcfg": asdict(mcfg),
+                        "val_loss": val_loss,
+                        "tokenizer_path": enc.tokenizer_path,
+                    },
                     out_dir / "best.pt",
                 )
 
             # Qualitative sample
-            prompt_ids = torch.tensor([enc.encode_ordinary(tcfg.sample_prompt)], dtype=torch.long, device=device)
+            prompt_ids = torch.tensor([enc.encode(sample_prompt)], dtype=torch.long, device=device)
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
                 gen = raw_model.generate(prompt_ids, max_new_tokens=50, temperature=0.8, top_k=40)
             text = enc.decode(gen[0].tolist()).replace("\n", " ")
@@ -414,6 +466,36 @@ def main() -> None:
             model.train()
             t0 = time.perf_counter()
             tokens_since_log = 0
+
+        if is_master and tcfg.save_interval > 0 and (step % tcfg.save_interval == 0):
+            tmp_ckpt = out_dir / "latest.pt.tmp"
+            torch.save(
+                {
+                    "step": step,
+                    "model": raw_model.state_dict(),
+                    "optimizers": [opt.state_dict() for opt in optimizers],
+                    "mcfg": asdict(mcfg),
+                    "val_loss": best_val,
+                    "tokenizer_path": enc.tokenizer_path,
+                },
+                tmp_ckpt,
+            )
+            os.replace(tmp_ckpt, out_dir / "latest.pt")
+
+        # Broadcast graceful stop (wall-clock cap or SIGTERM/spot-reclaim) across all DDP ranks
+        hit_wall = (wall_deadline is not None and time.perf_counter() >= wall_deadline)
+        local_stop = 1 if (stop_requested or hit_wall) else 0
+        if ddp:
+            stop_t = torch.tensor([local_stop], dtype=torch.int32, device=device)
+            dist.all_reduce(stop_t, op=dist.ReduceOp.MAX)
+            should_stop = int(stop_t.item()) > 0
+        else:
+            should_stop = local_stop > 0
+        if should_stop:
+            if is_master:
+                reason = "wall-clock cap" if hit_wall else "signal"
+                print(f"\n[graceful-stop] Stopped at step {step} ({reason}); saving resumable latest.pt...", flush=True)
+            break
 
     if is_master:
         if device.type == "cuda":
@@ -434,11 +516,20 @@ def main() -> None:
         (out_dir / "run_summary.json").write_text(json.dumps(summary, indent=2))
         print(f"Run summary: {json.dumps(summary)}", flush=True)
 
-        if is_master and step % tcfg.save_interval == 0:
-            torch.save(
-                {"step": step, "model": raw_model.state_dict(), "mcfg": asdict(mcfg)},
-                out_dir / f"ckpt_{step:06d}.pt",
-            )
+        # Always save final resumable checkpoint atomically (weights + optimizers) for seamless p4d -> 3090 handoff
+        tmp_ckpt = out_dir / "latest.pt.tmp"
+        torch.save(
+            {
+                "step": step,
+                "model": raw_model.state_dict(),
+                "optimizers": [opt.state_dict() for opt in optimizers],
+                "mcfg": asdict(mcfg),
+                "val_loss": best_val,
+                "tokenizer_path": enc.tokenizer_path,
+            },
+            tmp_ckpt,
+        )
+        os.replace(tmp_ckpt, out_dir / "latest.pt")
 
     if is_master:
         print(f"Training complete. Best val_loss={best_val:.4f}. Artifacts in {out_dir}")
