@@ -68,6 +68,9 @@ class CausalSelfAttention(nn.Module):
         if self.use_value_residual:
             if v0 is None:
                 v0 = v
+                if self.v_mix is not None:
+                    # Keep v_mix in the autograd graph for DDP when first attention layer has layer_idx > 0
+                    v = v + 0.0 * self.v_mix.to(v.dtype)
             elif self.v_mix is not None:
                 alpha = torch.sigmoid(self.v_mix).to(v.dtype)
                 v = (1.0 - alpha) * v + alpha * v0
@@ -200,6 +203,9 @@ class ConvSelfAttention(CausalSelfAttention):
         if self.use_value_residual:
             if v0 is None:
                 v0 = v
+                if self.v_mix is not None:
+                    # Keep v_mix in the autograd graph for DDP when first attention layer has layer_idx > 0
+                    v = v + 0.0 * self.v_mix.to(v.dtype)
             elif self.v_mix is not None:
                 alpha = torch.sigmoid(self.v_mix).to(v.dtype)
                 v = (1.0 - alpha) * v + alpha * v0
@@ -251,6 +257,9 @@ class DifferentialSelfAttention(CausalSelfAttention):
         if self.use_value_residual:
             if v0 is None:
                 v0 = v
+                if self.v_mix is not None:
+                    # Keep v_mix in the autograd graph for DDP when first attention layer has layer_idx > 0
+                    v = v + 0.0 * self.v_mix.to(v.dtype)
             elif self.v_mix is not None:
                 alpha = torch.sigmoid(self.v_mix).to(v.dtype)
                 v = (1.0 - alpha) * v + alpha * v0
@@ -465,6 +474,7 @@ AVAILABLE_MIXERS = (
     "rwkv7",
     "kimi_delta",
     "hybrid_conv_3_1",
+    "hybrid_conv_4_10",
     "hybrid_conv_cattn_3_1",
     "hybrid_conv_diffattn_3_1",
     "hybrid_ema_conv_3_1",
@@ -507,6 +517,9 @@ def build_mixer(cfg: ModelConfig, layer_idx: int) -> nn.Module:
     # Dominant 2026 production pattern: 3 linear/recurrent layers : 1 full Attention layer
     if name == "hybrid_conv_3_1":
         return CausalSelfAttention(cfg, layer_idx=layer_idx) if is_attn_slot else GatedConvMixer(cfg, layer_idx=layer_idx)
+    if name == "hybrid_conv_4_10":
+        # Control 1: Untied 12-layer CCCACCCCCACC (1-indexed Attention at layers 4 and 10, matching 6x2 hybrid)
+        return CausalSelfAttention(cfg, layer_idx=layer_idx) if layer_idx in (3, 9) else GatedConvMixer(cfg, layer_idx=layer_idx)
     if name == "hybrid_conv_cattn_3_1":
         return ConvSelfAttention(cfg, layer_idx=layer_idx) if is_attn_slot else GatedConvMixer(cfg, layer_idx=layer_idx)
     if name == "hybrid_conv_diffattn_3_1":
