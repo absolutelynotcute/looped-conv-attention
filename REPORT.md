@@ -201,9 +201,24 @@ Evaluated on **Stack-Edu FIM** (`Python` / `Rust` / `C`, 50% PSM Fill-in-the-Mid
 ### Key Findings
 1. **Direct 1-pass supervision (`B`, `C`, `E`) collapses loop specialization:** Supervising `lm_head` directly on pass-1 outputs pulls pass-1 representations into logit space, shrinking pass-2's refinement gain from `-0.771` (`A_full`) to `-0.002` (`B_mixed`) and costing `+0.062` to `+0.074` 2-pass `val_loss`.
 2. **Pass-1 gradient truncation (`F_trunc100_late`) is a strict Pareto win at equal GPU time:** Running pass 1 under `torch.no_grad()` (while preserving the live `x0` embedding skip into pass 2) for the first 75% of training and unfreezing full 2-pass gradients for the final 25% cooldown beats `A_full` on **2-pass Code Val Loss (`1.1382` vs `1.1464`)**, **FIM Middle-Span Loss (`1.1369` vs `1.1463`)**, and **MQAR-32 (`7.0%` vs `4.7%`)** in the exact same **25.8 min** GPU budget.
-3. **`0.5B 12×2` (`d=1280`, 4096 ctx, 310.8M phys / 492.7M eff) RTX 3090 Scaling Benchmark:**
-   - `full2p` (`mb=2, accum=8`): **18,258 tok/s**, **16.42 GiB VRAM** (20B = 12.7 days)
-   - `trunc1` (`mb=2, accum=8`): **25,273 tok/s** (**+38.4% faster**), **12.06 GiB VRAM** (**-4.36 GiB VRAM**, 20B = 9.2 days)
+3. **`0.5B 12×2` (`d=1280`, 4096 ctx, 310.8M phys / 492.7M eff) Scaling Results:**
+   - **RTX 3090 benchmark:** `full2p` (`mb=2, accum=8`) = **18,258 tok/s**, **16.42 GiB VRAM**; `trunc1` (`mb=2, accum=8`) = **25,273 tok/s** (**+38.4% faster**), **12.06 GiB VRAM** (**-4.36 GiB**).
+   - **8×A100 (`p4d.24xlarge` Spot) 1.0B-token pretrain (`results/0.5b_looped12x2_p4d_1b_summary.json`):** 75% Stack-Edu FIM (`Python`/`Rust`/`C`) + 25% ClimbMix replay, full 2-pass, `131,072` tok/step, **50.1 min** (**332,951 tok/s**, `18.9 GB/GPU`, ~$11.50 spot) → **`val_loss = 0.7010` (`ppl = 2.02`)** on 4096-ctx held-out code+FIM.
+
+---
+
+## Control 1: Ruling Out the Attention-Placement Confound (`results/control1_cccacccccacc.json`)
+
+An independent review noted that `6×2` `hybrid_conv_3_1` executes `CCCACCCCCACC` (Attention at layers 4 & 10, 5:1 C:A ratio, 2 conv layers after the last attention) whereas `12×1` executes `CCCACCCACCCA` (Attention at layers 4, 8 & 12, 3:1 ratio). We trained an untied 12-layer **Control 1** (`hybrid_conv_4_10`) with the exact `CCCACCCCCACC` layout, identical seed, optimizer, and 500M ClimbMix token budget:
+
+| Model (`tiny`, 500M ClimbMix, identical eval) | Layout | Tied? | Backbone | `val_loss` | **MQAR-16** | **MQAR-32** | **Needle-64** | **Needle-256** | **Needle-512** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `12×1` Hybrid | `CCCACCCACCCA` | No | 36.9M | 3.2170 | 32.8% | 28.1% | 19.5% | 7.8% | 2.3% |
+| **Control 1 (Untied)** | **`CCCACCCCCACC`** | **No** | **36.5M** | **3.2129** | 31.6% | 23.0% | 17.2% | 5.5% | **0.0%** |
+| **`6×2` Looped Hybrid** | **`CCCACCCCCACC`** | **Yes** | **18.3M** | 3.2820 | **47.3%** | **42.6%** | **28.1%** | **18.8%** | **14.1%** |
+
+**Conclusion:** Control 1 (untied `CCCACCCCCACC`) scores **`0.0%` on Needle-512** and **`23.0%` on MQAR-32** — ruling out attention placement, 5:1 sparsity, and post-attention decoding depth. Weight-tying / looping across the conv-attention hybrid is directly responsible for the retrieval gain.
+
 
 
 

@@ -137,6 +137,17 @@ uv run torchrun --nproc_per_node=8 scripts/train.py \
   --micro-batch-size 8 --grad-accum-steps 4 --max-steps 20000
 ```
 
+### Control 1: Ruling Out the Attention-Placement Confound (`results/control1_cccacccccacc.json`)
+Because `6×2` `hybrid_conv_3_1` executes `CCCACCCCCACC` (Attention at layers 4 & 10, 5:1 ratio) while `12×1` executes `CCCACCCACCCA` (Attention at layers 4, 8 & 12, 3:1 ratio), we trained an **untied 12-layer Control 1** (`hybrid_conv_4_10`) with the **exact same `CCCACCCCCACC` layout**, seed, optimizer, and 500M ClimbMix budget:
+
+| Model (`tiny`, 500M ClimbMix, identical eval) | Layout | Tied? | Backbone | `val_loss` | **MQAR-16** | **MQAR-32** | **Needle-64** | **Needle-256** | **Needle-512** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `12×1` Hybrid | `CCCACCCACCCA` | No | 36.9M | 3.2170 | 32.8% | 28.1% | 19.5% | 7.8% | 2.3% |
+| **Control 1 (Untied)** | **`CCCACCCCCACC`** | **No** | **36.5M** | **3.2129** | 31.6% | 23.0% | 17.2% | 5.5% | **0.0%** |
+| **`6×2` Looped Hybrid** | **`CCCACCCCCACC`** | **Yes** | **18.3M** | 3.2820 | **47.3%** | **42.6%** | **28.1%** | **18.8%** | **14.1%** |
+
+**Verdict:** Untied `CCCACCCCCACC` scores **`0.0%` on Needle-512** and **`23.0%` on MQAR-32** — ruling out attention placement, 5:1 sparsity, and post-attention decoding depth as the driver. The retrieval jump comes specifically from **weight-tying / looping across the conv-attention hybrid**.
+
 ### Adaptive Loop-Depth & Pass-1 Gradient Truncation (`results/adaptive_depth_pilot.json`)
 To cut the training cost of looped depth without losing loop specialization, we ran a controlled 7-way pilot on **Stack-Edu FIM** (`Python` / `Rust` / `C`, 50% PSM FIM, `small 6×2` `hybrid_conv_3_1`, `seq_len=1024`, RTX 3090):
 
@@ -153,6 +164,7 @@ To cut the training cost of looped depth without losing loop specialization, we 
 - **Why direct 1-pass supervision (`B`/`C`/`E`) hurts:** Pushing pass-1 activations directly into `lm_head` pulls pass 1 into logit space, collapsing loop-2's gain from `-0.77` down to `-0.002`.
 - **Why `trunc100_late` (`F*`) wins:** Truncating pass-1 gradients (while keeping the `x0` embedding skip differentiable into pass 2) preserves loop specialization and **strictly beats Full `6×2` on Code Val Loss (`-0.0082`), FIM Middle-Span Loss (`-0.0094`), and MQAR-32 (`7.0%` vs `4.7%`) at identical GPU time**.
 - **Scaling to `0.5B 12×2` (`d=1280`, 4096 ctx, 311M phys / 493M eff) on a single RTX 3090:** `trunc1` boosts throughput **+38.4%** (`18,258 → 25,273 tok/s`) and cuts peak VRAM by **4.36 GiB** (`16.42 → 12.06 GiB`).
+- **8×A100 (`p4d.24xlarge` Spot) `0.5B 12×2` 1.0B-token Coding Run (`results/0.5b_looped12x2_p4d_1b_summary.json`):** Trained on 75% Stack-Edu FIM (`Python`/`Rust`/`C`) + 25% ClimbMix replay (`131,072` tok/step, full 2-pass) in **50.1 min** at **332,951 tok/s** (~$11.50 spot), reaching **`val_loss = 0.7010` (`ppl = 2.02`)** on 4096-ctx held-out code+FIM.
 
 ### Scaling to **1B** on AWS Trainium2 (`trn2.3xlarge` / `trn2.48xlarge` Spot)
 Because `hybrid_conv_3_1` + Spectral-Muon are **100% pure PyTorch** (zero CUDA/Triton deps), `scripts/train_trn2.py` + `scripts/run_trn2.sh` run natively on AWS Deep Learning AMI Neuron (PyTorch/XLA) with **15-min async S3 checkpointing**, `--resume`, and an **EC2 2-minute spot-interruption watcher**:

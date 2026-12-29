@@ -1,0 +1,12 @@
+{
+  "loop_schedule": "full",
+  "total_tokens": 1000079360,
+  "max_steps": 7630,
+  "compile_sec": 143.13,
+  "train_sec": 3003.68,
+  "eval_sec": 54.19,
+  "avg_tok_per_sec": 332951.3,
+  "peak_vram_gb": 18.932,
+  "best_val_loss": 0.70103,
+  "mean_grad_norm": 0.1385
+}
