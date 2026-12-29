@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 
@@ -16,10 +17,16 @@ class UnifiedTokenizer:
                 raise FileNotFoundError(f"Tokenizer file not found: {p}")
             self._hf = Tokenizer.from_file(str(p))
             self._tt = None
-            self.vocab_size = int(
-                self._hf.get_vocab_size() if hasattr(self._hf, "get_vocab_size") else len(self._hf.get_vocab())
-            )
-            eot = self._hf.token_to_id("<|endoftext|>")
+            if hasattr(self._hf, "get_vocab_size"):
+                self.vocab_size = int(self._hf.get_vocab_size())
+            elif hasattr(self._hf, "vocab_size"):
+                self.vocab_size = int(self._hf.vocab_size)
+            elif hasattr(self._hf, "get_vocab"):
+                self.vocab_size = int(len(self._hf.get_vocab()))
+            else:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                self.vocab_size = int(len(raw.get("model", {}).get("vocab", {})) + len(raw.get("added_tokens", [])))
+            eot = self._hf.token_to_id("<|endoftext|>") if hasattr(self._hf, "token_to_id") else 0
             self.eot_id = int(eot) if eot is not None else 0
         else:
             import tiktoken
