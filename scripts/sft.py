@@ -188,6 +188,7 @@ def main() -> None:
     p.add_argument("--muon-lr", type=float, default=0.003)
     p.add_argument("--emb-lr", type=float, default=0.0005)
     p.add_argument("--head-lr", type=float, default=0.0005)
+    p.add_argument("--grad-checkpoint", action="store_true")
     p.add_argument("--seed", type=int, default=42)
     args = p.parse_args()
 
@@ -205,6 +206,7 @@ def main() -> None:
     mcfg = ModelConfig(**ckpt["mcfg"])
     model = NanoLM(mcfg).to(device)
     model.load_state_dict(ckpt["model"])
+    model.grad_checkpoint = bool(args.grad_checkpoint)
     print(f"Loaded {mcfg.mixer} ({model.num_parameters() / 1e6:.2f}M params, pretrain val_loss={ckpt.get('val_loss', 'n/a')})")
 
     enc = load_tokenizer(args.tokenizer_path, ckpt=ckpt)

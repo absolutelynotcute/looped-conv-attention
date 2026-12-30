@@ -9,15 +9,15 @@ Implements late-2026 RLVR best practices:
   - Token-level policy gradient loss (eliminates GRPO length bias)
   - Clip-Higher (eps_low=0.20, eps_high=0.28) to prevent entropy collapse
   - Sandboxed bwrap multi-language verification (Python, Rust, C, Lua)
-  - Optional beta_KL=0 default (or light KL anchor to reference policy)
+  - Binary test rewards and optional held-out checkpoint selection
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import math
 import random
+import re
 import sys
 import time
 from dataclasses import asdict
@@ -62,36 +62,52 @@ def sample_rollouts(
     max_ctx = model.cfg.seq_len
     p_ids = prompt_ids[-(max_ctx - max_new_tokens) :]
     p_len = len(p_ids)
-    seq = torch.tensor(p_ids, dtype=torch.long, device=device).unsqueeze(0).expand(k, -1).clone()
+    seq = (
+        torch.tensor(p_ids, dtype=torch.long, device=device)
+        .unsqueeze(0)
+        .expand(k, -1)
+        .clone()
+    )
     finished = torch.zeros(k, dtype=torch.bool, device=device)
-    comp_lens = [0] * k
+    lengths = torch.zeros_like(finished, dtype=torch.long)
 
-    for _ in range(max_new_tokens):
-        with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
-            logits, _ = model(seq[:, -max_ctx:])
-        next_logits = logits[:, -1, :].float() / max(temperature, 1e-5)
+    cache = (
+        {}
+        if model.cfg.mixer == "hybrid_conv_3_1" and not model.cfg.mixer_spec
+        else None
+    )
+    with torch.amp.autocast(
+        "cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"
+    ):
+        for _ in range(max_new_tokens):
+            logits, _ = model(seq[:, -1:] if cache else seq, decode_cache=cache)
+            next_logits = logits[:, -1, :].float() / max(temperature, 1e-5)
 
-        if 0.0 < top_p < 1.0:
-            sorted_logits, sorted_idx = torch.sort(next_logits, descending=True, dim=-1)
-            probs = F.softmax(sorted_logits, dim=-1)
-            cumprobs = torch.cumsum(probs, dim=-1)
-            remove = cumprobs - probs > top_p
-            sorted_logits[remove] = float("-inf")
-            next_logits = torch.zeros_like(next_logits).scatter(-1, sorted_idx, sorted_logits)
+            if 0.0 < top_p < 1.0:
+                sorted_logits, sorted_idx = torch.sort(
+                    next_logits, descending=True, dim=-1
+                )
+                probs = F.softmax(sorted_logits, dim=-1)
+                cumprobs = torch.cumsum(probs, dim=-1)
+                remove = cumprobs - probs > top_p
+                sorted_logits[remove] = float("-inf")
+                next_logits = torch.zeros_like(next_logits).scatter(
+                    -1, sorted_idx, sorted_logits
+                )
 
-        probs = F.softmax(next_logits, dim=-1)
-        next_tok = torch.multinomial(probs, num_samples=1).squeeze(-1)
-        next_tok = torch.where(finished, torch.full_like(next_tok, eot_id), next_tok)
-        seq = torch.cat([seq, next_tok.unsqueeze(1)], dim=1)
+            probs = F.softmax(next_logits, dim=-1)
+            next_tok = torch.multinomial(probs, num_samples=1).squeeze(-1)
+            next_tok = torch.where(
+                finished, torch.full_like(next_tok, eot_id), next_tok
+            )
+            seq = torch.cat([seq, next_tok.unsqueeze(1)], dim=1)
 
-        for i in range(k):
-            if not finished[i]:
-                comp_lens[i] += 1
-                if int(next_tok[i].item()) == eot_id:
-                    finished[i] = True
-        if finished.all():
-            break
+            lengths += (~finished).long()
+            finished |= next_tok.eq(eot_id)
+            if finished.all():
+                break
 
+    comp_lens = lengths.tolist()
     total_len = seq.size(1)
     comp_mask = torch.zeros((k, total_len), dtype=torch.bool, device=device)
     hit_max = []
@@ -109,35 +125,88 @@ def compute_token_logprobs_and_entropy(
     x = seq[:, :-1].contiguous()
     y = seq[:, 1:].contiguous()
     m = mask[:, 1:]
-    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=seq.device.type == "cuda"):
-        logits, _ = model(x, targets=y)
+    with torch.amp.autocast(
+        "cuda", dtype=torch.bfloat16, enabled=seq.device.type == "cuda"
+    ):
+        logits, _ = model(x, full_logits=True)
     log_probs = F.log_softmax(logits.float(), dim=-1)
     tok_lp = log_probs.gather(-1, y.unsqueeze(-1)).squeeze(-1)
     # Entropy = -sum p log p
-    probs = log_probs.exp()
-    ent = -(probs * log_probs).sum(dim=-1)
+    with torch.no_grad():
+        ent = -(log_probs.exp() * log_probs).sum(dim=-1)
     return tok_lp * m, (ent * m).sum() / m.sum().clamp(min=1)
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="DAPO RLVR trainer for trans1 coding models.")
-    ap.add_argument("--init-from", required=True, help="SFT/pretrained trans1 checkpoint (best.pt)")
-    ap.add_argument("--tokenizer-path", default="", help="Optional custom HF tokenizers JSON path")
-    ap.add_argument("--tasks", default="/run/media/tim/New Volume/training-data/rlvr_tasks/rlvr_train.jsonl")
+    ap = argparse.ArgumentParser(
+        description="DAPO RLVR trainer for trans1 coding models."
+    )
+    ap.add_argument(
+        "--init-from", required=True, help="SFT/pretrained trans1 checkpoint (best.pt)"
+    )
+    ap.add_argument(
+        "--tokenizer-path", default="", help="Optional custom HF tokenizers JSON path"
+    )
+    ap.add_argument(
+        "--tasks",
+        default="/run/media/tim/New Volume/training-data/rlvr_tasks/rlvr_train.jsonl",
+    )
     ap.add_argument("--out-dir", default="runs/rlvr_dapo")
     ap.add_argument("--steps", type=int, default=200)
-    ap.add_argument("--prompts-per-step", type=int, default=4, help="Non-zero-variance prompt groups per update")
+    ap.add_argument(
+        "--prompts-per-step",
+        type=int,
+        default=4,
+        help="Non-zero-variance prompt groups per update",
+    )
     ap.add_argument("--group-size", type=int, default=8, help="K rollouts per prompt")
     ap.add_argument("--max-new-tokens", type=int, default=384)
     ap.add_argument("--temperature", type=float, default=0.9)
     ap.add_argument("--top-p", type=float, default=0.95)
     ap.add_argument("--lr", type=float, default=1e-5)
     ap.add_argument("--clip-low", type=float, default=0.20)
-    ap.add_argument("--clip-high", type=float, default=0.28, help="DAPO Clip-Higher bound")
+    ap.add_argument(
+        "--clip-high", type=float, default=0.28, help="DAPO Clip-Higher bound"
+    )
     ap.add_argument("--ppo-epochs", type=int, default=2)
     ap.add_argument("--verify-workers", type=int, default=8)
+    ap.add_argument("--grad-checkpoint", action="store_true")
     ap.add_argument("--seed", type=int, default=42)
+    ap.add_argument(
+        "--lua-prefix",
+        action="store_true",
+        help="Supply boilerplate and public signature outside the loss",
+    )
+    ap.add_argument("--eval-only", action="store_true")
+    ap.add_argument("--restricted-lua", action="store_true")
+    ap.add_argument(
+        "--val-tasks", help="Disjoint fixed evaluation JSONL for checkpoint selection"
+    )
+    ap.add_argument(
+        "--eval-interval",
+        type=int,
+        default=1,
+        help="Validate every N updates and at the end",
+    )
+    ap.add_argument(
+        "--eval-limit",
+        type=int,
+        default=0,
+        help="0 evaluates all supplied evaluation tasks",
+    )
     args = ap.parse_args()
+    if args.eval_interval < 1 or args.eval_limit < 0:
+        ap.error("Invalid evaluation interval or limit")
+    if (
+        args.group_size < 2
+        or min(args.steps, args.ppo_epochs, args.prompts_per_step, args.max_new_tokens)
+        < 1
+    ):
+        ap.error("Need K >= 2 and positive training and generation lengths")
+    if args.restricted_lua:
+        from trans1.restricted_lua import preflight
+
+        preflight()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     torch.manual_seed(args.seed)
@@ -145,29 +214,133 @@ def main() -> None:
 
     ckpt = torch.load(args.init_from, map_location="cpu", weights_only=True)
     mcfg = ModelConfig(**ckpt["mcfg"])
-    model = NanoLM(mcfg).to(device)
+    if args.max_new_tokens >= mcfg.seq_len:
+        ap.error("Generation must fit within context")
+    model = NanoLM(mcfg)
+    if args.eval_only and device.type == "cuda":
+        model.bfloat16()
+    model.to(device)
     model.load_state_dict(ckpt["model"])
+    model.grad_checkpoint = bool(args.grad_checkpoint)
 
-    tasks = [json.loads(line) for line in open(args.tasks, encoding="utf-8") if line.strip()]
+    tasks = [
+        json.loads(line)
+        for line in Path(args.tasks).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
     if not tasks:
         raise RuntimeError(f"No tasks found in {args.tasks}")
 
     enc = load_tokenizer(args.tokenizer_path, ckpt=ckpt)
     eot_id = enc.eot_id
-    vcfg = VerifyConfig()
+    del ckpt
+    vcfg = VerifyConfig(restricted_lua=args.restricted_lua)
+    validation = []
+    if args.val_tasks:
+        validation = [
+            json.loads(line)
+            for line in Path(args.val_tasks).read_text().splitlines()
+            if line.strip()
+        ]
+        for field in ("id", "prompt"):
+            if {t[field] for t in tasks if field in t} & {
+                t[field] for t in validation if field in t
+            }:
+                ap.error("Training and validation overlap")
+        if not validation:
+            ap.error("No validation tasks")
 
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, betas=(0.9, 0.95), weight_decay=0.01)
+    opt = torch.optim.AdamW(
+        model.parameters(),
+        lr=args.lr,
+        betas=(0.9, 0.95),
+        weight_decay=0.01,
+        foreach=False,
+    )
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     metrics_path = out_dir / "rlvr_metrics.jsonl"
+    (out_dir / "config.json").write_text(json.dumps(vars(args), indent=2) + "\n")
 
-    print(f"RLVR-DAPO | model={mcfg.mixer} {mcfg.n_layer}x{mcfg.n_loops} | tasks={len(tasks)} | K={args.group_size}")
-    best_pass = -1.0
+    print(
+        f"RLVR-DAPO | model={mcfg.mixer} {mcfg.n_layer}x{mcfg.n_loops} | tasks={len(tasks)} | K={args.group_size}"
+    )
+
+    def rollout(task):
+        prefix = ""
+        if args.lua_prefix:
+            if task["language"] != "lua":
+                raise ValueError("--lua-prefix requires Lua tasks")
+            prefix = " ```lua\nlocal M = {}\n\n"
+            signature = re.search(r"M\.\w+\([a-zA-Z_0-9, ]*\)", task["prompt"])
+            if signature:
+                prefix += "function " + signature[0] + "\n"
+        ids = enc.encode(format_prompt(task)) + enc.encode(prefix)
+        seq, mask, lens, hits = sample_rollouts(
+            model,
+            ids,
+            args.group_size,
+            args.max_new_tokens,
+            args.temperature,
+            args.top_p,
+            eot_id,
+            device,
+        )
+        start = seq.size(1) - max(lens)
+        texts = [
+            prefix + enc.decode(row[:n])
+            for row, n in zip(seq[:, start:].tolist(), lens)
+        ]
+        items = [
+            (task["language"], t, task["test_code"], h) for t, h in zip(texts, hits)
+        ]
+        results = verify_batch(items, vcfg, max_workers=args.verify_workers)
+        return seq, mask, lens, hits, results
+
+    def evaluate(bank, step):
+        rows = []
+        with torch.random.fork_rng(devices=list(range(torch.cuda.device_count()))):
+            torch.manual_seed(args.seed + 1)
+            for task in bank[: args.eval_limit or None]:
+                _, _, lens, hits, results = rollout(task)
+                row = {
+                    "step": step,
+                    "id": task.get("id", task["prompt"]),
+                    "k": len(lens),
+                    "passes": sum(r.passed for r in results),
+                    "compiled": sum(r.compiled for r in results),
+                    "truncated": sum(hits),
+                    "tokens": sum(lens),
+                }
+                rows.append(row)
+                print(row, flush=True)
+                with (out_dir / "evaluation.jsonl").open("a") as f:
+                    print(json.dumps(row), file=f)
+        n = len(rows) * args.group_size
+        summary = {
+            k: 100 * sum(r[k] for r in rows) / n
+            for k in ("passes", "compiled", "truncated")
+        }
+        summary["pass_at_1"] = summary.pop("passes")
+        summary[f"pass_at_{args.group_size}"] = (
+            100 * sum(r["passes"] > 0 for r in rows) / len(rows)
+        )
+        summary["mixed_groups"] = sum(0 < r["passes"] < args.group_size for r in rows)
+        print(summary, flush=True)
+        with (out_dir / "summary.jsonl").open("a") as f:
+            print(json.dumps(dict(step=step, tasks=len(rows), **summary)), file=f)
+        return summary["pass_at_1"]
+
+    if args.eval_only:
+        evaluate(tasks, 0)
+        return
+    best_pass = evaluate(validation, 0) if validation else None
 
     for step in range(1, args.steps + 1):
         t0 = time.perf_counter()
         groups = []
         attempted_prompts = 0
+        truncated = compiled = solved = 0
         all_rewards: list[float] = []
         all_passes: list[int] = []
         all_lens: list[int] = []
@@ -177,22 +350,18 @@ def main() -> None:
         while len(groups) < args.prompts_per_step and attempted_prompts < max_attempts:
             task = rng.choice(tasks)
             attempted_prompts += 1
-            p_ids = enc.encode(format_prompt(task))
-            seq, mask, lens, hit_max = sample_rollouts(
-                model, p_ids, args.group_size, args.max_new_tokens, args.temperature, args.top_p, eot_id, device
-            )
-            p_len = len(p_ids[-(mcfg.seq_len - args.max_new_tokens) :])
-            comps = [enc.decode(seq[i, p_len : p_len + lens[i]].tolist()) for i in range(args.group_size)]
-            v_items = [(task["language"], comps[i], task["test_code"], hit_max[i]) for i in range(args.group_size)]
-            v_res = verify_batch(v_items, vcfg, max_workers=args.verify_workers)
-
-            rewards = torch.tensor([r.reward for r in v_res], dtype=torch.float32, device=device)
+            seq, mask, lens, hit_max, v_res = rollout(task)
+            truncated += sum(hit_max)
+            compiled += sum(r.compiled for r in v_res)
+            passes = [int(r.passed) for r in v_res]
+            solved += int(any(passes))
+            rewards = torch.tensor(passes, dtype=torch.float32, device=device)
             all_rewards.extend(rewards.tolist())
             all_passes.extend(1 if r.passed else 0 for r in v_res)
             all_lens.extend(lens)
 
             # Skip zero-variance groups (DAPO Dynamic Sampling)
-            if rewards.std().item() < 1e-6:
+            if not any(passes) or all(passes):
                 continue
 
             # Dr. GRPO unnormalized group advantage: r_i - mean(r)
@@ -202,8 +371,26 @@ def main() -> None:
             groups.append((seq, mask, old_lp.detach(), adv))
 
         if not groups:
-            print(f"step {step:4d} | all {attempted_prompts} prompts had zero reward variance; skipping update")
-            continue
+            with metrics_path.open("a") as f:
+                print(
+                    json.dumps(
+                        {
+                            "step": step,
+                            "stopped": "no_mixed_groups",
+                            "kept_groups": 0,
+                            "attempted_prompts": attempted_prompts,
+                            "passes": sum(all_passes),
+                            "compiled_count": compiled,
+                            "truncated_count": truncated,
+                        }
+                    ),
+                    file=f,
+                )
+            print(
+                f"Stopping: no mixed groups in {attempted_prompts} attempts, "
+                f"{sum(all_passes)} passes, {compiled} compiled, {truncated} truncated"
+            )
+            break
 
         # DAPO token-level clipped policy gradient update
         model.train()
@@ -227,10 +414,14 @@ def main() -> None:
 
                 total_loss_val += loss.item()
                 total_ent_val += ent.item() / len(groups)
-                is_clip = ((ratio < 1.0 - args.clip_low) | (ratio > 1.0 + args.clip_high)) & m
+                is_clip = (
+                    (ratio < 1.0 - args.clip_low) | (ratio > 1.0 + args.clip_high)
+                ) & m
                 total_clip_val += is_clip.float().sum().item() / max(1, total_toks)
 
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            torch.nn.utils.clip_grad_norm_(
+                model.parameters(), 1.0, error_if_nonfinite=True
+            )
             opt.step()
 
         dt = time.perf_counter() - t0
@@ -242,6 +433,9 @@ def main() -> None:
             step=step,
             mean_reward=round(mean_r, 4),
             pass_at_1=round(pass1, 2),
+            compiled=100 * compiled / len(all_lens),
+            truncated=100 * truncated / len(all_lens),
+            **{f"pass_at_{args.group_size}": 100 * solved / attempted_prompts},
             kept_groups=len(groups),
             attempted_prompts=attempted_prompts,
             entropy=round(ent_avg, 4),
@@ -257,11 +451,20 @@ def main() -> None:
         with metrics_path.open("a") as f:
             f.write(json.dumps(rec) + "\n")
 
-        if pass1 > best_pass:
-            best_pass = pass1
+        if validation and step % args.eval_interval and step != args.steps:
+            continue
+        score = evaluate(validation, step) if validation else None
+        if score is None or score > best_pass:
+            best_pass = score
             torch.save(
-                {"step": step, "model": model.state_dict(), "mcfg": asdict(mcfg), "pass_at_1": pass1, "tokenizer_path": enc.tokenizer_path},
-                out_dir / "best_rlvr.pt",
+                {
+                    "step": step,
+                    "model": model.state_dict(),
+                    "mcfg": asdict(mcfg),
+                    "validation_pass_at_1": score,
+                    "tokenizer_path": enc.tokenizer_path,
+                },
+                out_dir / ("best_rlvr.pt" if validation else "latest_rlvr.pt"),
             )
 
 

@@ -83,13 +83,15 @@ class Block(nn.Module):
         x: torch.Tensor,
         rope: tuple[torch.Tensor, torch.Tensor],
         v0: torch.Tensor | None = None,
+        cache: dict | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        kwargs = {} if cache is None else {"cache": cache}
         if self.parallel_block:
             h = self.norm1(x)
-            mx, v0 = self.mixer(h, rope, v0=v0)
+            mx, v0 = self.mixer(h, rope, v0=v0, **kwargs)
             x = x + mx + self.mlp(h)
             return x, v0
-        mx, v0 = self.mixer(self.norm1(x), rope, v0=v0)
+        mx, v0 = self.mixer(self.norm1(x), rope, v0=v0, **kwargs)
         x = x + mx
         x = x + self.mlp(self.norm2(x))
         return x, v0
@@ -191,7 +193,7 @@ class NanoLM(nn.Module):
             logits = cap * torch.tanh(logits / cap)
         return logits
 
-    def _run_one_loop(self, x: torch.Tensor, x0: torch.Tensor, rope: tuple[torch.Tensor, torch.Tensor], loop_idx: int) -> torch.Tensor:
+    def _run_one_loop(self, x: torch.Tensor, x0: torch.Tensor, rope: tuple[torch.Tensor, torch.Tensor], loop_idx: int, cache: dict | None = None) -> torch.Tensor:
         if self.loop_embs is not None:
             x = x + self.loop_embs[loop_idx].to(x.dtype)
         v0: torch.Tensor | None = None
@@ -208,7 +210,8 @@ class NanoLM(nn.Module):
             if self.grad_checkpoint and self.training and torch.is_grad_enabled():
                 x, v0 = grad_ckpt(block, x, rope, v0, use_reentrant=False)
             else:
-                x, v0 = block(x, rope, v0=v0)
+                state = None if cache is None else cache.setdefault((loop_idx, i), {})
+                x, v0 = block(x, rope, v0=v0, cache=state)
 
             if self.skip_weights is not None and i < self.n_encoder:
                 skips.append(x)
@@ -220,6 +223,8 @@ class NanoLM(nn.Module):
         targets: torch.Tensor | None = None,
         n_loops_override: int | None = None,
         truncate_first_loop: bool = False,
+        decode_cache: dict | None = None,
+        full_logits: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         B, T = idx.shape
         assert T <= self.cfg.seq_len, f"Sequence length {T} exceeds max {self.cfg.seq_len}"
@@ -227,6 +232,13 @@ class NanoLM(nn.Module):
         x0 = x
         h_loop = x
         rope = (self.rope_cos, self.rope_sin)
+        if decode_cache is not None:
+            offset = decode_cache.get("position", 0)
+            if (self.training or torch.is_grad_enabled() or self.cfg.mixer != "hybrid_conv_3_1"
+                    or self.cfg.mixer_spec or (offset and T != 1) or offset + T > self.cfg.seq_len):
+                raise ValueError("Cache requires hybrid_conv_3_1 eval/no_grad and single-token continuation")
+            rope = tuple(t[:, :, offset:offset+T] for t in rope)
+            decode_cache["position"] = offset + T
         active_loops = self.cfg.n_loops if n_loops_override is None else n_loops_override
 
         for loop_idx in range(active_loops):
@@ -235,13 +247,15 @@ class NanoLM(nn.Module):
                 with torch.no_grad():
                     x = self._run_one_loop(x.detach(), x0.detach(), rope, loop_idx)
             else:
-                x = self._run_one_loop(x, x0, rope, loop_idx)
+                x = self._run_one_loop(x, x0, rope, loop_idx, decode_cache)
 
             if self.loop_transition is not None and loop_idx < active_loops - 1:
                 x, h_loop = self.loop_transition(x, x0, h_loop, x - prev_x)
 
         x = self.norm_f(x)
 
+        if full_logits and targets is None:
+            return self._project_logits(x), None
         if targets is not None:
             logits = self._project_logits(x)
             loss = F.cross_entropy(logits.view(-1, logits.size(-1)), targets.view(-1))

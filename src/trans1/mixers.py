@@ -59,6 +59,7 @@ class CausalSelfAttention(nn.Module):
         x: torch.Tensor,
         rope: tuple[torch.Tensor, torch.Tensor],
         v0: torch.Tensor | None = None,
+        cache: dict | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         B, T, C = x.shape
         q = self.q_proj(x).view(B, T, self.n_head, self.head_dim).transpose(1, 2)
@@ -83,10 +84,15 @@ class CausalSelfAttention(nn.Module):
         q = apply_rope(q, cos, sin)
         k = apply_rope(k, cos, sin)
 
-        if self.n_kv_head != self.n_head:
-            y = F.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=True)
-        else:
-            y = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        incremental = cache is not None and "kv" in cache
+        if incremental:
+            prev_k, prev_v = cache["kv"]
+            k = torch.cat((prev_k, k), dim=2)
+            v = torch.cat((prev_v, v), dim=2)
+        if cache is not None:
+            cache["kv"] = (k, v)
+        y = F.scaled_dot_product_attention(
+            q, k, v, is_causal=not incremental, enable_gqa=self.n_kv_head != self.n_head)
         y = y.transpose(1, 2).contiguous().view(B, T, C)
         return self.o_proj(y), v0
 
@@ -117,10 +123,15 @@ class GatedConvMixer(nn.Module):
         x: torch.Tensor,
         rope: tuple[torch.Tensor, torch.Tensor],
         v0: torch.Tensor | None = None,
+        cache: dict | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
         B, T, C = x.shape
         u, gate = self.in_proj(x).chunk(2, dim=-1)
-        y = self.conv(u.transpose(1, 2))[..., :T].transpose(1, 2)
+        if cache is not None:
+            if "tail" in cache:
+                u = torch.cat((cache["tail"], u), dim=1)
+            cache["tail"] = u[:, -(self.kernel_size - 1):].clone()
+        y = self.conv(u.transpose(1, 2))[..., u.size(1)-T:u.size(1)].transpose(1, 2)
         y = y * F.silu(gate)
         return self.o_proj(y), v0
 

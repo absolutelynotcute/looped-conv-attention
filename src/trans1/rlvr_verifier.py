@@ -34,6 +34,7 @@ class VerifyConfig:
     pass_reward: float = 1.0
     overlong_penalty: float = 0.1
     use_bwrap: bool = True
+    restricted_lua: bool = False
 
 
 @dataclass
@@ -111,6 +112,12 @@ def verify_solution(
         return VerifyResult(pen, False, False, "no_code_block", 0, False)
 
     penalty = cfg.overlong_penalty if (hit_max_tokens and not closed) else 0.0
+    if cfg.restricted_lua:
+        from .restricted_lua import check_lua
+        if lang != "lua":
+            raise ValueError("restricted Lua mode only accepts Lua tasks")
+        compiled, passed = check_lua(code, test_code, cfg.timeout_s)
+        return VerifyResult(float(passed), compiled, passed, "", int((time.monotonic()-t0)*1000), True)
     combined = f"{code}\n\n{test_code}\n"
 
     with tempfile.TemporaryDirectory(prefix="rlvr_") as td:
@@ -134,14 +141,23 @@ def verify_solution(
                     capture_output=True, text=True, timeout=cfg.timeout_s,
                 )
             elif lang == "lua":
-                (td_path / "main.lua").write_text(combined, encoding="utf-8")
-                compiled = True  # Lua parses at load time; we distinguish syntax errors below
-                res = subprocess.run(
-                    _wrap_bwrap(["lua", "main.lua"], td_path, cfg.use_bwrap),
-                    capture_output=True, text=True, timeout=cfg.timeout_s,
+                lua_bin = "/usr/bin/lua5.5" if os.path.exists("/usr/bin/lua5.5") else "lua"
+                (td_path / "mod.lua").write_text(code, encoding="utf-8")
+                # Syntax check solution alone first
+                chk = subprocess.run(
+                    _wrap_bwrap([lua_bin, "-e", 'assert(loadfile("mod.lua"))'], td_path, cfg.use_bwrap),
+                    capture_output=True, text=True, timeout=cfg.timeout_s, encoding="utf-8", errors="replace",
                 )
-                if res.returncode != 0 and "syntax" in (res.stderr or "").lower():
-                    compiled = False
+                if chk.returncode != 0:
+                    ms = int((time.monotonic() - t0) * 1000)
+                    return VerifyResult(0.0 - penalty, False, False, chk.stderr[:400], ms, True)
+                compiled = True
+                harness = f'local M = dofile("mod.lua")\n{test_code}\n'
+                (td_path / "main.lua").write_text(harness, encoding="utf-8")
+                res = subprocess.run(
+                    _wrap_bwrap([lua_bin, "main.lua"], td_path, cfg.use_bwrap),
+                    capture_output=True, text=True, timeout=cfg.timeout_s, encoding="utf-8", errors="replace",
+                )
             elif lang == "c":
                 (td_path / "main.c").write_text(combined, encoding="utf-8")
                 comp = subprocess.run(
