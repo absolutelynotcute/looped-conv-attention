@@ -1,0 +1,61 @@
+{
+  "seed42": {
+    "12x1 Hybrid (CCCACCCACCCA)": {
+      "bb_params_m": 36.88,
+      "val_loss": 3.217,
+      "mqar_4": 19.5,
+      "mqar_8": 31.2,
+      "mqar_16": 32.8,
+      "mqar_32": 28.1,
+      "needle_64": 19.5,
+      "needle_256": 7.8,
+      "needle_512": 2.3
+    },
+    "Control 1 Untied (CCCACCCCCACC)": {
+      "bb_params_m": 36.55,
+      "val_loss": 3.2129,
+      "mqar_4": 14.8,
+      "mqar_8": 29.7,
+      "mqar_16": 31.6,
+      "mqar_32": 23.0,
+      "needle_64": 17.2,
+      "needle_256": 5.5,
+      "needle_512": 0.0
+    },
+    "6x2 Looped Hybrid (CCCACCCCCACC)": {
+      "bb_params_m": 18.28,
+      "val_loss": 3.282,
+      "mqar_4": 27.7,
+      "mqar_8": 36.3,
+      "mqar_16": 47.3,
+      "mqar_32": 42.6,
+      "needle_64": 28.1,
+      "needle_256": 18.8,
+      "needle_512": 14.1
+    }
+  },
+  "seed1337": {
+    "Control 1 Untied (CCCACCCCCACC) [seed=1337]": {
+      "bb_params_m": 36.55,
+      "val_loss": 3.2179,
+      "mqar_4": 35.9,
+      "mqar_8": 44.5,
+      "mqar_16": 50.0,
+      "mqar_32": 48.0,
+      "needle_64": 35.2,
+      "needle_256": 9.4,
+      "needle_512": 0.8
+    },
+    "6x2 Looped Hybrid (CCCACCCCCACC) [seed=1337]": {
+      "bb_params_m": 18.28,
+      "val_loss": 3.267,
+      "mqar_4": 39.1,
+      "mqar_8": 43.4,
+      "mqar_16": 49.2,
+      "mqar_32": 42.6,
+      "needle_64": 50.0,
+      "needle_256": 11.7,
+      "needle_512": 3.9
+    }
+  }
+}

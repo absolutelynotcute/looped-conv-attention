@@ -207,17 +207,40 @@ Evaluated on **Stack-Edu FIM** (`Python` / `Rust` / `C`, 50% PSM Fill-in-the-Mid
 
 ---
 
-## Control 1: Ruling Out the Attention-Placement Confound (`results/control1_cccacccccacc.json`)
+## Control 1: Ruling Out the Attention-Placement Confound — 2-Seed Replication (`results/control1_2seed.json`)
 
-An independent review noted that `6×2` `hybrid_conv_3_1` executes `CCCACCCCCACC` (Attention at layers 4 & 10, 5:1 C:A ratio, 2 conv layers after the last attention) whereas `12×1` executes `CCCACCCACCCA` (Attention at layers 4, 8 & 12, 3:1 ratio). We trained an untied 12-layer **Control 1** (`hybrid_conv_4_10`) with the exact `CCCACCCCCACC` layout, identical seed, optimizer, and 500M ClimbMix token budget:
+An independent review noted that `6×2` `hybrid_conv_3_1` executes `CCCACCCCCACC` (Attention at layers 4 & 10, 5:1 C:A ratio, 2 conv layers after the last attention) whereas `12×1` executes `CCCACCCACCCA` (Attention at layers 4, 8 & 12, 3:1 ratio). We trained an untied 12-layer **Control 1** (`hybrid_conv_4_10`) with the exact `CCCACCCCCACC` layout, identical optimizer, and 500M ClimbMix token budget across **two independent seeds (`42` and `1337`)**:
 
-| Model (`tiny`, 500M ClimbMix, identical eval) | Layout | Tied? | Backbone | `val_loss` | **MQAR-16** | **MQAR-32** | **Needle-64** | **Needle-256** | **Needle-512** |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `12×1` Hybrid | `CCCACCCACCCA` | No | 36.9M | 3.2170 | 32.8% | 28.1% | 19.5% | 7.8% | 2.3% |
-| **Control 1 (Untied)** | **`CCCACCCCCACC`** | **No** | **36.5M** | **3.2129** | 31.6% | 23.0% | 17.2% | 5.5% | **0.0%** |
-| **`6×2` Looped Hybrid** | **`CCCACCCCCACC`** | **Yes** | **18.3M** | 3.2820 | **47.3%** | **42.6%** | **28.1%** | **18.8%** | **14.1%** |
+| Model (`tiny`, 500M ClimbMix, `CCCACCCCCACC`) | Tied? | Backbone | `val_loss` | **MQAR-16** | **MQAR-32** | **Needle-64** | **Needle-256** | **Needle-512** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Control 1 Untied *(Seed 42)* | No | 36.5M | 3.2129 | 31.6% | 23.0% | 17.2% | 5.5% | 0.0% |
+| Control 1 Untied *(Seed 1337)* | No | 36.5M | 3.2179 | 50.0% | 48.0% | 35.2% | 9.4% | 0.8% |
+| **Control 1 Untied (2-Seed Mean)** | **No** | **36.5M** | **3.2154** | **40.8%** | **35.5%** | **26.2%** | **7.5%** | **0.4%** |
+| `6×2` Looped Hybrid *(Seed 42)* | Yes | 18.3M | 3.2820 | 47.3% | 42.6% | 28.1% | 18.8% | 14.1% |
+| `6×2` Looped Hybrid *(Seed 1337)* | Yes | 18.3M | 3.2670 | 49.2% | 42.6% | 50.0% | 11.7% | 3.9% |
+| **`6×2` Looped Hybrid (2-Seed Mean)** | **Yes** | **18.3M** | **3.2745** | **48.3%** | **42.6%** | **39.1%** | **15.3%** | **9.0%** |
 
-**Conclusion:** Control 1 (untied `CCCACCCCCACC`) scores **`0.0%` on Needle-512** and **`23.0%` on MQAR-32** — ruling out attention placement, 5:1 sparsity, and post-attention decoding depth. Weight-tying / looping across the conv-attention hybrid is directly responsible for the retrieval gain.
+**2-Seed Conclusion:**
+- **Seed-robust win on Needle-in-a-Haystack:** The `6×2` looped hybrid beats untied `CCCACCCCCACC` on **every Needle distance on both seeds** using **50% of the backbone parameters** — Needle-64 (`39.1%` vs `26.2%`), Needle-256 (`15.3%` vs `7.5%`, 2.0×), and Needle-512 (`9.0%` vs `0.4%`, untied near-zero on both seeds).
+- **Seed variance on MQAR-32:** Untied MQAR-32 varied wildly across seeds (`23.0%` vs `48.0%`), whereas `6×2` looped hybrid hit `42.6%` on both seeds (mean `+7.1 pts`, though untied won Seed 1337). Long-range Needle copying + parameter efficiency is the cleanest seed-robust gain of looping.
+
+---
+
+## End-to-End Capstone: `LuaLoop-1.2B` (`696M` phys / `1.27B` eff) + Frontier DAPO RLVR
+
+To validate the full stack end-to-end (~$80 total), we trained **`lualoop-1.2b`** (`d=1792`, `n_head=14`, `16×2` looped `hybrid_conv_3_1`, `seq_len=4096`, custom 32,768 Lua 5.5 + English BPE tokenizer):
+
+1. **Stage 1 (`p4d.24xlarge` Spot, 8×A100, 6.85h, ~$77):** `3.72B` tokens (54% ClimbMix, 34% Stack-Edu C/Python/Rust FIM, 12% purified Lua 5.5 AST-FIM) with `--loop-schedule trunc100_late`, `170k tok/s` (`2t`) / `119k tok/s` (`2p`), `24.9 GB/GPU`, mixed `val_loss = 2.6935`.
+2. **Stage 2 (RTX 3090, 6h 42m, $0):** `196.6M` pure Lua 5.5 WSD cooldown (`8,181 tok/s`, `21.1 GB` peak VRAM) → **pure Lua 5.5 `val_loss = 1.0136` (`val_ppl = 2.76`)**.
+3. **Stage 3 (RTX 3090, 1h 04m) + 50-Step Short Warm-up:** SFT `val_loss = 1.3843` (`ppl 3.99`); 50-step short-task warm-up (`runs/short-warmup/best.pt`) lifted compilation from `27.1% → 97.7%`.
+4. **Incremental KV + Conv State Cache & Frontier DAPO RLVR (see [STAGE4.md](STAGE4.md)):** Per-layer, per-loop attention KV + causal-conv caching cut RLVR step time by **~50×** (`~15 min → 5–10 s/step` on 1× RTX 3090). Screening 2,595 verified Lua 5.5 RL tasks extracted 418 live frontier prompts (`1 <= passed < K`) while keeping **137 tasks across 5 reserved topics** strictly held out:
+
+| Checkpoint (Standalone BF16, **137 Unseen Reserved-Topic Lua 5.5 Tasks**, `K=8`, `1,096` rollouts) | Compiled | Truncated | **Held-out `pass@1`** | **Held-out `pass@8`** |
+| :--- | :---: | :---: | :---: | :---: |
+| `short-warmup/best.pt` | 97.72% | 1.00% | 12.77% (`140/1096`) | 28.47% (`39/137`) |
+| `short-rlvr-frontier60/best_rlvr.pt` *(R1: 60 steps, 135 tasks)* | 98.45% | 0.91% | 15.97% (`175/1096`) | 32.12% (`44/137`) |
+| **`short-rlvr-r2-150/best_rlvr.pt`** *(R2: +150 steps, 418 tasks)* | **99.27%** | **0.27%** | **17.70%** (`194/1096`, **+38.6% rel**) | **34.31%** (`47/137`, **+13 newly unlocked**) |
+
 
 
 
