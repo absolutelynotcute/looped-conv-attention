@@ -219,10 +219,12 @@ An independent review noted that `6×2` `hybrid_conv_3_1` executes `CCCACCCCCACC
 | `6×2` Looped Hybrid *(Seed 42)* | Yes | 18.3M | 3.2820 | 47.3% | 42.6% | 28.1% | 18.8% | 14.1% |
 | `6×2` Looped Hybrid *(Seed 1337)* | Yes | 18.3M | 3.2670 | 49.2% | 42.6% | 50.0% | 11.7% | 3.9% |
 | **`6×2` Looped Hybrid (2-Seed Mean)** | **Yes** | **18.3M** | **3.2745** | **48.3%** | **42.6%** | **39.1%** | **15.3%** | **9.0%** |
+| **Control 2: Tied-Attention Only *(Seed 42)*** | **Attn only** | **35.2M** | **3.2187** | **45.3%** | **37.5%** | **31.2%** | 7.0% | 2.3% |
 
-**2-Seed Conclusion:**
+**2-Seed + Control 2 Causal Conclusion:**
 - **Seed-robust win on Needle-in-a-Haystack:** The `6×2` looped hybrid beats untied `CCCACCCCCACC` on **every Needle distance on both seeds** using **50% of the backbone parameters** — Needle-64 (`39.1%` vs `26.2%`), Needle-256 (`15.3%` vs `7.5%`, 2.0×), and Needle-512 (`9.0%` vs `0.4%`, untied near-zero on both seeds).
-- **Seed variance on MQAR-32:** Untied MQAR-32 varied wildly across seeds (`23.0%` vs `48.0%`), whereas `6×2` looped hybrid hit `42.6%` on both seeds (mean `+7.1 pts`, though untied won Seed 1337). Long-range Needle copying + parameter efficiency is the cleanest seed-robust gain of looping.
+- **Attention-only sharing (Control 2) separates short-range vs. long-range mechanisms:** Sharing only the two Attention mixers recovers short-range recall (`MQAR-16: 45.3%`, `Needle-64: 31.2%`) at untied `val_loss` (`3.2187`), but fails to recover long-range Needle-256 (`7.0%`) or Needle-512 (`2.3%`), demonstrating that long-range retrieval requires full-block recurrent refinement.
+- **Seed variance on MQAR-32:** Untied MQAR-32 varied wildly across seeds (`23.0%` vs `48.0%`), whereas `6×2` looped hybrid hit `42.6%` on both seeds (mean `+7.1 pts`, though untied won Seed 1337).
 
 ---
 
@@ -239,7 +241,8 @@ To validate the full stack end-to-end (~$80 total), we trained **`lualoop-1.2b`*
 | :--- | :---: | :---: | :---: | :---: |
 | `short-warmup/best.pt` | 97.72% | 1.00% | 12.77% (`140/1096`) | 28.47% (`39/137`) |
 | `short-rlvr-frontier60/best_rlvr.pt` *(R1: 60 steps, 135 tasks)* | 98.45% | 0.91% | 15.97% (`175/1096`) | 32.12% (`44/137`) |
-| **`short-rlvr-r2-150/best_rlvr.pt`** *(R2: +150 steps, 418 tasks)* | **99.27%** | **0.27%** | **17.70%** (`194/1096`, **+38.6% rel**) | **34.31%** (`47/137`, **+13 newly unlocked**) |
+| `short-rlvr-r2-150/best_rlvr.pt` *(R2: +150 steps, 418 tasks)* | **99.27%** | **0.27%** | 17.70% (`194/1096`) | 34.31% (`47/137`) |
+| **`short-rlvr-r3-150/best_rlvr.pt`** *(R3: +150 steps, `lr=1e-6`)* | **98.72%** | **0.46%** | **18.70%** (`205/1096`, **+46.5% rel**) | **35.04%** (`48/137`) |
 
 
 

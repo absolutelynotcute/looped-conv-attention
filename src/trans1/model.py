@@ -116,6 +116,9 @@ class NanoLM(nn.Module):
         self.tok_emb = nn.Embedding(cfg.vocab_size, cfg.d_model)
         self.emb_norm = nn.RMSNorm(cfg.d_model, eps=cfg.norm_eps)
         self.blocks = nn.ModuleList([Block(cfg, i) for i in range(cfg.n_layer)])
+        if cfg.mixer == "hybrid_conv_4_10_tied_attn" and cfg.n_layer >= 10:
+            # Control 2: Share ONLY the two Attention mixers (layers 4 & 10); keep all Conv & MLP weights untied
+            self.blocks[9].mixer = self.blocks[3].mixer
         self.norm_f = nn.RMSNorm(cfg.d_model, eps=cfg.norm_eps)
         self.lm_head = nn.Linear(cfg.d_model, cfg.vocab_size, bias=False)
 

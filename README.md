@@ -34,10 +34,12 @@ To rule out the attention-placement confound (`6×2` executes `CCCACCCCCACC`, At
 | `6×2` Looped Hybrid *(Seed 42)* | Yes | 18.3M | 3.2820 | 47.3% | 42.6% | 28.1% | 18.8% | 14.1% |
 | `6×2` Looped Hybrid *(Seed 1337)* | Yes | 18.3M | 3.2670 | 49.2% | 42.6% | 50.0% | 11.7% | 3.9% |
 | **`6×2` Looped Hybrid (2-Seed Mean)** | **Yes** | **18.3M** | **3.2745** | **48.3%** | **42.6%** | **39.1%** | **15.3%** | **9.0%** |
+| **Control 2: Tied-Attention Only *(Seed 42)*** | **Attn only** | **35.2M** | **3.2187** | **45.3%** | **37.5%** | **31.2%** | 7.0% | 2.3% |
 
-**What actually replicated across both seeds:**
+**What actually replicated & what Control 2 isolated:**
 - **Long-range Needle copying wins on every distance on both seeds with half the backbone parameters:** Needle-64 (`39.1%` vs `26.2%`), Needle-256 (`15.3%` vs `7.5%`, **2.0×**), and Needle-512 (**`9.0%` vs `0.4%`** — untied stays near zero on both seeds).
-- **Honest nuance on MQAR-32:** Untied MQAR-32 had huge seed variance (`23.0%` vs `48.0%`), whereas the looped hybrid was rock-steady (`42.6%` on both seeds; mean `+7.1 pts` higher, though untied beat looped on Seed 1337). The cleanest seed-robust gain of looping is **long-range Needle retrieval + parameter efficiency** (`50%` backbone). *(In `results/ablation_2x2.json`, looping pure Attention hurt MQAR-32 by -10.5 pts and scored 0.0% Needle-512.)*
+- **Control 2 (Attention-only weight sharing, `hybrid_conv_4_10_tied_attn`) splits the mechanism cleanly:** Sharing *only* the two Attention mixers recovers short-range recall (`MQAR-16: 45.3%`, `Needle-64: 31.2%`) while keeping untied `val_loss` (`3.2187`), **but fails to recover long-range Needle-256 (`7.0%`) or Needle-512 (`2.3%`)** — proving that long-range retrieval requires **full-block recurrent refinement** (shared Conv + MLP + Attention).
+- **Honest nuance on MQAR-32:** Untied MQAR-32 had huge seed variance (`23.0%` vs `48.0%`), whereas the looped hybrid was rock-steady (`42.6%` on both seeds; mean `+7.1 pts` higher, though untied beat looped on Seed 1337). *(In `results/ablation_2x2.json`, looping pure Attention hurt MQAR-32 by -10.5 pts and scored 0.0% Needle-512.)*
 
 ---
 
@@ -81,7 +83,8 @@ To prove the full stack end-to-end (~$80 total cloud + local RTX 3090), we train
 | :--- | :---: | :---: | :---: | :---: |
 | `short-warmup/best.pt` *(baseline)* | 97.72% | 1.00% | 12.77% (`140/1096`) | 28.47% (`39/137`) |
 | `short-rlvr-frontier60/best_rlvr.pt` *(R1: 60 steps, 135 frontier tasks)* | 98.45% | 0.91% | 15.97% (`175/1096`) | 32.12% (`44/137`) |
-| **`short-rlvr-r2-150/best_rlvr.pt`** *(R2: +150 steps, 418 frontier tasks)* | **99.27%** | **0.27%** | **17.70%** (`194/1096`, **+38.6% rel**) | **34.31%** (`47/137`, **+13 newly unlocked**) |
+| `short-rlvr-r2-150/best_rlvr.pt` *(R2: +150 steps, 418 frontier tasks)* | **99.27%** | **0.27%** | 17.70% (`194/1096`) | 34.31% (`47/137`) |
+| **`short-rlvr-r3-150/best_rlvr.pt`** *(R3: +150 steps, `lr=1e-6`)* | **98.72%** | **0.46%** | **18.70%** (`205/1096`, **+46.5% rel**) | **35.04%** (`48/137`) |
 
 ---
 

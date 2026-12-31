@@ -57,5 +57,16 @@
       "needle_256": 11.7,
       "needle_512": 3.9
     }
+  },
+  "control2_tied_attn_seed42": {
+    "bb_params_m": 35.22,
+    "val_loss": 3.2187,
+    "mqar_4": 34.0,
+    "mqar_8": 38.3,
+    "mqar_16": 45.3,
+    "mqar_32": 37.5,
+    "needle_64": 31.2,
+    "needle_256": 7.0,
+    "needle_512": 2.3
   }
 }

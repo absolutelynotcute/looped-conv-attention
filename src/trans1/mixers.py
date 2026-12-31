@@ -486,6 +486,7 @@ AVAILABLE_MIXERS = (
     "kimi_delta",
     "hybrid_conv_3_1",
     "hybrid_conv_4_10",
+    "hybrid_conv_4_10_tied_attn",
     "hybrid_conv_cattn_3_1",
     "hybrid_conv_diffattn_3_1",
     "hybrid_ema_conv_3_1",
@@ -528,8 +529,8 @@ def build_mixer(cfg: ModelConfig, layer_idx: int) -> nn.Module:
     # Dominant 2026 production pattern: 3 linear/recurrent layers : 1 full Attention layer
     if name == "hybrid_conv_3_1":
         return CausalSelfAttention(cfg, layer_idx=layer_idx) if is_attn_slot else GatedConvMixer(cfg, layer_idx=layer_idx)
-    if name == "hybrid_conv_4_10":
-        # Control 1: Untied 12-layer CCCACCCCCACC (1-indexed Attention at layers 4 and 10, matching 6x2 hybrid)
+    if name in ("hybrid_conv_4_10", "hybrid_conv_4_10_tied_attn"):
+        # Control 1 / Control 2: 12-layer CCCACCCCCACC (Attention at 1-indexed layers 4 and 10, matching 6x2 hybrid)
         return CausalSelfAttention(cfg, layer_idx=layer_idx) if layer_idx in (3, 9) else GatedConvMixer(cfg, layer_idx=layer_idx)
     if name == "hybrid_conv_cattn_3_1":
         return ConvSelfAttention(cfg, layer_idx=layer_idx) if is_attn_slot else GatedConvMixer(cfg, layer_idx=layer_idx)
