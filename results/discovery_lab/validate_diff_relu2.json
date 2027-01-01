@@ -1,0 +1,106 @@
+[
+  {
+    "val_loss": 4.9098,
+    "mqar_8": 1.6,
+    "mqar_16": 0.0,
+    "needle_64": 0.0,
+    "loop2_gain": 0.855,
+    "label": "nano_4x2_s123_base",
+    "diff_relu2": false,
+    "seed": 123,
+    "tokens_m": 8.19,
+    "seconds": 60.1,
+    "tok_per_sec": 136285.0,
+    "vram_gb": 2.45
+  },
+  {
+    "val_loss": 4.893,
+    "mqar_8": 1.6,
+    "mqar_16": 0.0,
+    "needle_64": 0.0,
+    "loop2_gain": 1.0341,
+    "label": "nano_4x2_s123_diff",
+    "diff_relu2": true,
+    "seed": 123,
+    "tokens_m": 8.19,
+    "seconds": 60.5,
+    "tok_per_sec": 135356.0,
+    "vram_gb": 2.5,
+    "alphas": [
+      0.573,
+      1.599,
+      1.417,
+      0.138
+    ]
+  },
+  {
+    "val_loss": 4.2506,
+    "mqar_8": 17.2,
+    "mqar_16": 9.4,
+    "needle_64": 0.0,
+    "loop2_gain": 0.7496,
+    "label": "micro_4x2_hyb_base",
+    "diff_relu2": false,
+    "seed": 42,
+    "tokens_m": 24.58,
+    "seconds": 259.0,
+    "tok_per_sec": 94891.0,
+    "vram_gb": 2.87
+  },
+  {
+    "val_loss": 4.2365,
+    "mqar_8": 6.2,
+    "mqar_16": 12.5,
+    "needle_64": 0.0,
+    "loop2_gain": 0.6991,
+    "label": "micro_4x2_hyb_diff",
+    "diff_relu2": true,
+    "seed": 42,
+    "tokens_m": 24.58,
+    "seconds": 264.2,
+    "tok_per_sec": 93012.0,
+    "vram_gb": 2.95,
+    "alphas": [
+      0.849,
+      1.245,
+      1.572,
+      0.136
+    ]
+  },
+  {
+    "val_loss": 4.1776,
+    "mqar_8": 1.6,
+    "mqar_16": 3.1,
+    "needle_64": 0.0,
+    "label": "micro_8x1_attn_base",
+    "diff_relu2": false,
+    "seed": 42,
+    "tokens_m": 24.58,
+    "seconds": 291.7,
+    "tok_per_sec": 84254.0,
+    "vram_gb": 3.03
+  },
+  {
+    "val_loss": 4.1676,
+    "mqar_8": 12.5,
+    "mqar_16": 10.9,
+    "needle_64": 0.0,
+    "label": "micro_8x1_attn_diff",
+    "diff_relu2": true,
+    "seed": 42,
+    "tokens_m": 24.58,
+    "seconds": 298.7,
+    "tok_per_sec": 82280.0,
+    "vram_gb": 3.11,
+    "alphas": [
+      1.035,
+      1.037,
+      0.911,
+      1.115,
+      0.701,
+      0.381,
+      0.26,
+      0.117
+    ]
+  }
+]

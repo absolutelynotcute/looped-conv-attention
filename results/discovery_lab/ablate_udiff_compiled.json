@@ -1,0 +1,108 @@
+[
+  {
+    "val_loss": 4.9319,
+    "loop2_gain": 0.8048,
+    "mqar_8": 0.0,
+    "name": "baseline",
+    "seconds": 60.1,
+    "tok_per_sec": 136266.0
+  },
+  {
+    "val_loss": 4.9241,
+    "loop2_gain": 1.8763,
+    "mqar_8": 0.0,
+    "name": "ctrl_linear_only",
+    "seconds": 59.6,
+    "tok_per_sec": 137554.0,
+    "a1": [
+      0.487,
+      1.363,
+      0.864,
+      0.309
+    ]
+  },
+  {
+    "val_loss": 4.9438,
+    "loop2_gain": 0.4957,
+    "mqar_8": 0.0,
+    "name": "ctrl_shift_only",
+    "seconds": 60.1,
+    "tok_per_sec": 136389.0,
+    "a1": [
+      0.208,
+      -0.077,
+      -0.11,
+      0.032
+    ]
+  },
+  {
+    "val_loss": 4.8893,
+    "loop2_gain": 1.363,
+    "mqar_8": 1.6,
+    "name": "rng_udiff",
+    "seconds": 60.3,
+    "tok_per_sec": 135926.0,
+    "a1": [
+      0.561,
+      1.635,
+      1.429,
+      0.108
+    ]
+  },
+  {
+    "val_loss": 4.9275,
+    "loop2_gain": 1.1699,
+    "mqar_8": 0.0,
+    "name": "free_2tap",
+    "seconds": 60.1,
+    "tok_per_sec": 136216.0,
+    "a1": [
+      0.419,
+      0.958,
+      0.446,
+      0.038
+    ],
+    "a2": [
+      -0.678,
+      -1.731,
+      -1.119,
+      -0.378
+    ]
+  },
+  {
+    "val_loss": 4.9305,
+    "loop2_gain": 0.8952,
+    "mqar_8": 1.6,
+    "name": "extrap_only",
+    "seconds": 62.3,
+    "tok_per_sec": 131457.0
+  },
+  {
+    "val_loss": 4.9263,
+    "loop2_gain": 0.5572,
+    "mqar_8": 1.6,
+    "name": "soup_only",
+    "seconds": 61.1,
+    "tok_per_sec": 134055.0
+  },
+  {
+    "val_loss": 4.9172,
+    "loop2_gain": 1.004,
+    "mqar_8": 1.6,
+    "name": "free_2tap+extrap+soup",
+    "seconds": 64.6,
+    "tok_per_sec": 126802.0,
+    "a1": [
+      0.41,
+      0.902,
+      0.437,
+      0.054
+    ],
+    "a2": [
+      -0.676,
+      -1.841,
+      -1.17,
+      -0.413
+    ]
+  }
+]
