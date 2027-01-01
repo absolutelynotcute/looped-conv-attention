@@ -1,0 +1,74 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<meta name=description content="Closed-form Ridge/Procrustes bridge alignment unlocks zero-shot retrofitted recurrence across LFM3-1.7B, Qwen3-1.7B, and SmolLM3-3B.">
+<title>Procrustes-Bridged Retrofitted Recurrence</title>
+<style>:root{color-scheme:dark;--bg:#050708;--fg:#c8d6d0;--ac:#5ef2b6;--dim:#4f6961;--ln:#132420}*{box-sizing:border-box}body{margin:0 auto;max-width:102ch;padding:2rem 1rem 4rem;background:var(--bg);color:var(--fg);font:14px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}nav{font-size:12px;color:var(--dim);margin-bottom:1.2rem}h1,h2{color:var(--ac);font-weight:600;margin:1.7rem 0 .45rem}h1{font-size:1.15rem;margin-top:0;border-bottom:1px solid var(--ln);padding-bottom:.5rem}a{color:var(--ac);text-decoration:none;border-bottom:1px dotted var(--dim)}a:hover{background:var(--ac);color:var(--bg)}pre{overflow-x:auto;padding:.75rem;background:#080d0c;border:1px solid var(--ln);border-left:2px solid var(--ac);font-size:12.5px;line-height:1.42}code{color:#e6fff4}table{width:100%;border-collapse:collapse;margin:.8rem 0;font-size:12.5px}th,td{padding:.3rem .4rem;border-bottom:1px solid var(--ln);text-align:right}th:first-child,td:first-child{text-align:left}th{color:var(--ac);border-bottom:1px solid var(--dim)}b{color:var(--ac)}.w{color:#f2b65e}ul{padding-left:1.2rem}li{margin:.3rem 0}footer{margin-top:2.5rem;padding-top:.8rem;border-top:1px solid var(--ln);color:var(--dim);font-size:12px}</style>
+<nav><a href="index.html">index</a> / <a href="q2k-shift.html">q2k-shift</a> / procrustes-loop / <a href="lualoop.html">lualoop</a></nav>
+<h1>Procrustes-Bridged Retrofitted Recurrence</h1>
+<p>Naively looping a middle block <code>[s, e)</code> of a pretrained LLM fails because hidden representations rotate across depth (<code>cos(H_15, H_7) = 0.38</code> in LFM3-1.7B), causing SGD to drive a zero-init loop gate to <code>0.0004</code>. Solving one closed-form Ridge regression <code>W: H_{e-1} → H_{s-1}</code> on 24k tokens (~2s, no backprop) aligns coordinates to <code>cos = 0.93–0.96</code> and beats frozen base validation loss zero-shot across LFM3-1.7B, Qwen3-1.7B, and SmolLM3-3B.</p>
+
+<h2>Bridge Solve &amp; Forward</h2>
+<pre>
+x ──▶ [0..s-1] ──▶ H_{s-1} ──▶ [s..e-1] ──▶ H_{e-1} (Pass 1)
+                      ▲                        │
+                      └── H_in = W·H_{e-1} + b ┘  (closed-form Ridge)
+                                   │
+                          [s..e-1] (Pass 2, separate KV cache)
+                                   ▼
+                H_out = H_{e-1} + tanh(g)·(H_pass2 - H_{e-1}) ──▶ [e..L-1]
+</pre>
+<pre><code>ones = torch.ones((X.size(0), 1), device=X.device, dtype=torch.float32)
+Xb = torch.cat([X, ones], dim=1)                        # X=H_{e-1}, Y=H_{s-1}
+reg = torch.eye(D + 1, device=X.device) * ridge * (X.size(0) / D)
+reg[-1, -1] = 0.0
+W_full = torch.linalg.solve(Xb.T @ Xb + reg, Xb.T @ Y)  # ~2s on GPU
+W, b = W_full[:-1, :].T.contiguous(), W_full[-1, :].contiguous()</code></pre>
+
+<h2>Zero-Shot Loss Across 3 Pretrained Architectures (0 Weight Updates)</h2>
+<p>Evaluated at <code>tanh(g) = 0.25</code> on frozen weights. In LFM3-1.7B, <b>10/10</b> non-embedding blocks beat Base zero-shot, and disjoint blocks <code>[4,12)</code> (<code>-0.0045</code>) + <code>[12,20)</code> (<code>-0.0053</code>) stack nearly additively (<code>-0.0088</code>). In SmolLM3-3B, <b>6/6</b> blocks beat Base.</p>
+<table>
+<thead><tr><th>Model</th><th>Arch</th><th>Block</th><th>cos (R²)</th><th>Base</th><th>Naive</th><th>Procrustes</th><th>Δ Base</th></tr></thead>
+<tbody>
+<tr><td>LFM3-1.7B-Base</td><td>24L Conv+SWA+Attn</td><td>[12,20)</td><td>.487→.929 (.853)</td><td>0.3727</td><td>0.3786</td><td><b>0.3674</b></td><td><b>-0.0053</b></td></tr>
+<tr><td>LFM3-1.7B-Base</td><td>40L Double-Loop</td><td>[4,12)+[12,20)</td><td>.48→.95/.93</td><td>0.3727</td><td>—</td><td><b>0.3638</b></td><td><b>-0.0088</b></td></tr>
+<tr><td>Qwen3-1.7B</td><td>28L Pure GQA</td><td>[16,24)</td><td>.414→.943 (.996)</td><td>0.8391</td><td class=w>0.8852</td><td><b>0.8267</b></td><td><b>-0.0124</b></td></tr>
+<tr><td>SmolLM3-3B</td><td>36L NoPE/RoPE</td><td>[12,24)</td><td>.413→.912 (.997)</td><td>0.3561</td><td>0.3464</td><td><b>0.3487</b></td><td><b>-0.0073</b></td></tr>
+</tbody>
+</table>
+
+<h2>Downstream Evaluation (137 Unseen Lua 5.5 Tasks, K=8, temp=0.7)</h2>
+<table>
+<thead><tr><th>LFM3-1.7B Variant</th><th>Depth</th><th>Gate</th><th>Compile</th><th>pass@1</th><th>pass@8</th><th>Solved</th></tr></thead>
+<tbody>
+<tr><td>Raw Base</td><td>24L</td><td>—</td><td>42.88%</td><td>0.46%</td><td>3.65%</td><td>5</td></tr>
+<tr><td>Arm A: Standard 24L (RLVR)</td><td>24L</td><td>—</td><td>93.52%</td><td>49.73%</td><td>74.45%</td><td>102</td></tr>
+<tr><td>Arm B: Naive Zero-Init Loop (RLVR)</td><td>32L</td><td class=w>0.0004</td><td>—</td><td>49.00%</td><td>77.37%</td><td>106</td></tr>
+<tr><td>Exp 2: Verbal &lt;think&gt; + R1-RLVR</td><td>24L</td><td>—</td><td>90.05%</td><td>45.44%</td><td>77.37%</td><td>106</td></tr>
+<tr><td>Exp 1: Procrustes [8,16) (RLVR)</td><td>32L</td><td><b>0.2333</b></td><td>92.43%</td><td><b>50.91%</b></td><td><b>78.83%</b></td><td><b>108</b></td></tr>
+<tr><td>Bonus 5: Procrustes [12,20) (RLVR)</td><td>32L</td><td>0.2433</td><td>90.97%</td><td>46.44%</td><td>75.91%</td><td>104</td></tr>
+<tr><td>Bonus 3: Double-Procrustes (RLVR)</td><td>40L</td><td>.246/.245</td><td>89.05%</td><td>50.73%</td><td>76.64%</td><td>105</td></tr>
+<tr><td>Bonus 2: Exp 1 + On-Policy Repair SFT</td><td>32L</td><td>0.2327</td><td>93.61%</td><td><b>54.38%</b></td><td><b>79.56%</b></td><td><b>109</b></td></tr>
+<tr><td>Exp 5: Stochastic Multi-Pass (K=1)</td><td>32L</td><td>0.2359</td><td><b>94.80%</b></td><td><b>54.56%</b></td><td>78.10%</td><td>107</td></tr>
+</tbody>
+</table>
+
+<h2>Variable Test-Time Depth &amp; Execution-Guided Scaling</h2>
+<p>Cycling <code>K ∈ {0,1,2,3}</code> extra passes during SFT with 3×2048 zero-init <code>pass_emb</code> vectors enables one checkpoint to run at 24L–48L (vs untrained 48L collapse at <code>27.74%</code>):</p>
+<table>
+<thead><tr><th>Passes</th><th>Depth</th><th>Untrained pass@1</th><th>Trained pass@1</th><th>Compile</th><th>pass@8</th></tr></thead>
+<tbody>
+<tr><td>K=0</td><td>24L</td><td>48.72%</td><td>52.92%</td><td>93.34%</td><td><b>79.56%</b></td></tr>
+<tr><td>K=1</td><td>32L</td><td>49.36%</td><td><b>54.56%</b></td><td><b>94.80%</b></td><td>78.10%</td></tr>
+<tr><td>K=2</td><td>40L</td><td>44.34%</td><td>53.74%</td><td>93.43%</td><td>75.18%</td></tr>
+<tr><td>K=3</td><td>48L</td><td class=w>27.74%</td><td>53.10%</td><td>92.15%</td><td>76.64%</td></tr>
+</tbody>
+</table>
+<p><b>Execution-feedback self-repair &amp; tree search:</b> On Bonus 2 (<code>temp=0.4</code>), Turn 1→2→3 solves <code>53.28% → 62.77% →</code> <b><code>67.15%</code></b> (<code>92/137</code>, <code>99.27%</code> compile); Round-2 RLVR sharpens Turn 1 to <b><code>57.66%</code></b> (<code>97.81%</code> compile). At <code>temp=0.7</code>, 8 flat samples solve <b><code>80.29%</code></b> (<code>110/137</code>) vs <code>4×2</code> tree <code>77.37%</code>, and <code>8×2</code> tree reaches <b><code>82.48%</code></b> (<code>113/137</code>).</p>
+
+<h2>Constraints &amp; Negative Results</h2>
+<ul>
+<li><b>Symmetric depth beats late-shifted depth after training:</b> <code>[12,20)</code> won zero-shot (<code>-0.0053</code>) but lost RLVR to <code>[8,16)</code> (<code>46.44%</code> vs <code>50.91%</code>) because 4 suffix layers bottleneck decoding.</li>
+<li><b>Latent recurrence outperforms verbal CoT at 1.7B:</b> 50-word <code>&lt;think&gt;</code> traces hurt <code>pass@1</code> (<code>45.44%</code> vs <code>49.73%</code>) while adding decode latency.</li>
+<li><b>Evolutionary 24-layer residual scaling (Exp 4, 0 grad updates):</b> Damped global attention (<code>0.963</code>) and boosted late layers; lifted unseen <code>pass@8</code> (<code>74.45%→76.64%</code>) but overfit dev on <code>pass@1</code> (<code>46.81%</code>).</li>
+</ul>
+<footer><a href="https://github.com/absolutelynotcute/looped-conv-attention">github.com/absolutelynotcute/looped-conv-attention</a> · CRAZY_LFM3_EXPERIMENTS.md</footer>
+</html>

@@ -1,0 +1,65 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<meta name=description content="Q2K-Shift: half-head, low-frequency RoPE, Post-QK-Norm query-to-key shift for zero-matmul single-layer induction heads.">
+<title>Q2K-Shift (Half-Head Low-Freq Post-Norm)</title>
+<style>:root{color-scheme:dark;--bg:#050708;--fg:#c8d6d0;--ac:#5ef2b6;--dim:#4f6961;--ln:#132420}*{box-sizing:border-box}body{margin:0 auto;max-width:102ch;padding:2rem 1rem 4rem;background:var(--bg);color:var(--fg);font:14px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}nav{font-size:12px;color:var(--dim);margin-bottom:1.2rem}h1,h2{color:var(--ac);font-weight:600;margin:1.7rem 0 .45rem}h1{font-size:1.15rem;margin-top:0;border-bottom:1px solid var(--ln);padding-bottom:.5rem}a{color:var(--ac);text-decoration:none;border-bottom:1px dotted var(--dim)}a:hover{background:var(--ac);color:var(--bg)}pre{overflow-x:auto;padding:.75rem;background:#080d0c;border:1px solid var(--ln);border-left:2px solid var(--ac);font-size:12.5px;line-height:1.42}code{color:#e6fff4}table{width:100%;border-collapse:collapse;margin:.8rem 0;font-size:12.5px}th,td{padding:.3rem .4rem;border-bottom:1px solid var(--ln);text-align:right}th:first-child,td:first-child{text-align:left}th{color:var(--ac);border-bottom:1px solid var(--dim)}b{color:var(--ac)}.w{color:#f2b65e}ul{padding-left:1.2rem}li{margin:.3rem 0}footer{margin-top:2.5rem;padding-top:.8rem;border-top:1px solid var(--ln);color:var(--dim);font-size:12px}</style>
+<nav><a href="index.html">index</a> / q2k-shift / <a href="procrustes-loop.html">procrustes-loop</a> / <a href="lualoop.html">lualoop</a></nav>
+<h1>Q2K-Shift: Zero-Matmul Single-Layer Induction Heads</h1>
+<p>After QK-Norm and before RoPE, add the previous token's normalized query <code>Q_{t-1}</code> into the current key <code>K_t</code> on <b>half the KV heads</b> and <b>only the low-frequency RoPE half of <code>head_dim</code></b>, then re-apply RMSNorm to <code>K_t</code>. Token <code>B</code>'s key inherits token <code>A</code>'s query (<code>Q(A)·K(B) ∝ α·‖Q(A)‖²</code>) with zero extra matmuls and <code>H/2</code> scalar parameters per attention layer.</p>
+
+<h2>Drop-in PyTorch</h2>
+<pre>
+Q_t ──▶ QK-Norm ──┬────────────────────────────────────────▶ RoPE ──▶ SDPA
+                  │ 1-token causal shift (Q_{t-1})
+                  ▼
+K_t ──▶ QK-Norm ──┼─▶ [:H/2, low-freq] += α_h · Q_{t-1} ──▶ RMSNorm ─▶ RoPE ──▶ SDPA
+                  │   [H/2:, all dims] untouched (long-range retrieval reserve)
+</pre>
+<pre><code># __init__:
+self.n_q2k = n_kv_head // 2
+self.q2k_alpha = nn.Parameter(torch.full((1, self.n_q2k, 1, 1), 0.10))  # weight_decay = 0.0
+
+# forward (after QK-Norm, before RoPE):
+nh, d = self.n_q2k, self.head_dim // 2
+lo = d // 2  # higher dim index = lower RoPE frequency
+q_kv = q.view(B, n_kv, n_q // n_kv, T, head_dim).mean(2) if n_q != n_kv else q
+q_prev = F.pad(q_kv[:, :nh, :-1, :], (0, 0, 1, 0))  # KV decode: cache prev_q (B, nh, 1, D)
+k = k.clone()
+a = self.q2k_alpha.to(k.dtype)
+k[:, :nh, :, lo:d]  += a * q_prev[:, :, :, lo:d]
+k[:, :nh, :, d+lo:] += a * q_prev[:, :, :, d+lo:]
+k = F.rms_norm(k, (head_dim,), eps=self.norm_eps)</code></pre>
+
+<h2>148M Pure Transformer A/B (200M Unseen ClimbMix Tokens)</h2>
+<p>12L, <code>d=768</code>, 12 heads, <code>seq=1024</code>, Spectral-Muon + WSD + QK-Norm + Value Residuals + ReLU² + U-Net/x0 skips + logit softcap. Identical seed and single-epoch token stream. Strict causality verified (<code>max_diff = 0.00e+00</code>). Added params: <b>72 floats</b> (<code>α</code> converged to mean <code>0.908</code>, max <code>3.064</code>). Throughput: <code>57.5k</code> vs <code>59.3k tok/s</code> (97.1%).</p>
+<table>
+<thead><tr><th>Tokens</th><th>Arm</th><th>val_loss</th><th>ΔVal</th><th>MQAR-8</th><th>MQAR-16</th><th>MQAR-32</th><th>Needle-64</th></tr></thead>
+<tbody>
+<tr><td>50M</td><td>Baseline</td><td>3.8445</td><td>—</td><td>13.3%</td><td>11.7%</td><td>11.7%</td><td>0.8%</td></tr>
+<tr><td>50M</td><td>q2k_half_lowfreq_post</td><td><b>3.7990</b></td><td><b>-0.0455</b></td><td>10.9%</td><td><b>14.8%</b></td><td>10.9%</td><td>0.0%</td></tr>
+<tr><td>100M</td><td>Baseline</td><td>3.6009</td><td>—</td><td>19.5%</td><td>24.2%</td><td>21.9%</td><td>0.8%</td></tr>
+<tr><td>100M</td><td>q2k_half_lowfreq_post</td><td><b>3.5704</b></td><td><b>-0.0305</b></td><td>17.2%</td><td>24.2%</td><td>14.8%</td><td><b>1.6%</b></td></tr>
+<tr><td>150M</td><td>Baseline</td><td>3.4967</td><td>—</td><td>14.1%</td><td>14.8%</td><td>9.4%</td><td>0.8%</td></tr>
+<tr><td>150M</td><td>q2k_half_lowfreq_post</td><td><b>3.4666</b></td><td><b>-0.0301</b></td><td><b>20.3%</b></td><td><b>15.6%</b></td><td><b>10.9%</b></td><td><b>1.6%</b></td></tr>
+<tr><td>200M</td><td>Baseline</td><td>3.2856</td><td>—</td><td>24.2%</td><td>24.2%</td><td>15.6%</td><td>4.7%</td></tr>
+<tr><td>200M</td><td>q2k_half_lowfreq_post</td><td><b>3.2615</b></td><td><b>-0.0241</b></td><td><b>34.4%</b></td><td><b>38.3%</b></td><td><b>29.7%</b></td><td><b>10.9%</b></td></tr>
+</tbody>
+</table>
+
+<h2>Additional Scales</h2>
+<table>
+<thead><tr><th>Model</th><th>Tokens</th><th>Base</th><th>Q2K</th><th>ΔVal</th><th>MQAR-32</th><th>Needle</th></tr></thead>
+<tbody>
+<tr><td>45M Pure Attn (8×1)</td><td>49.2M</td><td>3.9412</td><td><b>3.9043</b></td><td><b>-0.0369</b></td><td>—</td><td>—</td></tr>
+<tr><td>65M Looped HybridConv (6×2)</td><td>100.0M</td><td>3.6395</td><td><b>3.6301</b></td><td><b>-0.0094</b></td><td>35.2→<b>43.8%</b></td><td>N256: 7.8→<b>13.3%</b></td></tr>
+<tr><td>65M Looped HybridConv (6×2)</td><td>50.0M</td><td>3.8031</td><td><b>3.7871</b></td><td><b>-0.0160</b></td><td>32.0→<b>39.8%</b></td><td>N512: 2.3→<b>3.9%</b></td></tr>
+</tbody>
+</table>
+
+<h2>Failure Modes &amp; Constraints</h2>
+<ul>
+<li><span class=w><b>Naive full-head pre-norm Q2K kills long-range retrieval:</b></span> Applying Q2K to all heads before QK-Norm improved val_loss (<code>-0.0143</code>) and MQAR, but collapsed Needle-64/256/512 from <code>25.0/7.8/3.1%</code> to <code>0.0%</code>. Half-head reservation + low-freq RoPE + Post-QK-Norm eliminates the collapse.</li>
+<li><span class=w><b>Pretraining primitive only:</b></span> Zero-init Q2K bolted onto frozen pretrained 1.7B models during short SFT/RLVR did not help on LFM3-1.7B (<code>48.81%</code> vs <code>50.91%</code>) and destabilized Qwen3-1.7B under aggressive scalar LR.</li>
+<li><b>Inference state:</b> 1 cached vector <code>prev_q</code> of shape <code>(B, H/2, 1, head_dim)</code> per attention layer; incremental decode matches full-sequence forward (<code>max_diff = 5.13e-04</code> in TF32).</li>
+</ul>
+<footer><a href="https://github.com/absolutelynotcute/looped-conv-attention">github.com/absolutelynotcute/looped-conv-attention</a> · DISCOVERY_LAB_FINDINGS.md</footer>
+</html>
