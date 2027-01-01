@@ -45,10 +45,13 @@ k = F.rms_norm(k, (head_dim,), eps=self.norm_eps)</code></pre>
 </tbody>
 </table>
 
-<h2>Additional Scales</h2>
+<h2>Additional Scales (355M Pure Transformer &amp; HybridConv)</h2>
+<p>Scaling to <b>354.73M params</b> (24L, <code>d=1024</code>, 16 heads, 192 added floats, <code>20.9k</code> vs <code>21.5k tok/s</code> = 97.2%, <code>α</code> mean <code>0.818</code> / max <code>2.761</code>) holds a <b>-0.0204 nat</b> post-cooldown win across 200M unseen tokens with zero Needle regression (<code>8.6%</code> vs <code>8.6%</code>; 2×–5× ahead at 100M–150M):</p>
 <table>
 <thead><tr><th>Model</th><th>Tokens</th><th>Base</th><th>Q2K</th><th>ΔVal</th><th>MQAR-32</th><th>Needle</th></tr></thead>
 <tbody>
+<tr><td><b>355M Pure Attn (24×1)</b></td><td>200.0M</td><td>3.1840</td><td><b>3.1636</b></td><td><b>-0.0204</b></td><td>28.1→28.1% (100M: 17→<b>39%</b>)</td><td>N64: 8.6→8.6% (100M: 1.6→<b>8.6%</b>)</td></tr>
+<tr><td>148M Pure Attn (12×1)</td><td>200.0M</td><td>3.2856</td><td><b>3.2615</b></td><td><b>-0.0241</b></td><td>15.6→<b>29.7%</b></td><td>N64: 4.7→<b>10.9%</b></td></tr>
 <tr><td>45M Pure Attn (8×1)</td><td>49.2M</td><td>3.9412</td><td><b>3.9043</b></td><td><b>-0.0369</b></td><td>—</td><td>—</td></tr>
 <tr><td>65M Looped HybridConv (6×2)</td><td>100.0M</td><td>3.6395</td><td><b>3.6301</b></td><td><b>-0.0094</b></td><td>35.2→<b>43.8%</b></td><td>N256: 7.8→<b>13.3%</b></td></tr>
 <tr><td>65M Looped HybridConv (6×2)</td><td>50.0M</td><td>3.8031</td><td><b>3.7871</b></td><td><b>-0.0160</b></td><td>32.0→<b>39.8%</b></td><td>N512: 2.3→<b>3.9%</b></td></tr>

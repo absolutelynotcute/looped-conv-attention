@@ -7,8 +7,8 @@
 
 <div class=item>
 <a href="q2k-shift.html"><b>1. Q2K-Shift (Half-Head, Low-Freq RoPE, Post-QK-Norm)</b></a>
-<div class=m>Faster pretraining &amp; in-context recall · +72 floats · 0 extra matmuls · 97.1% speed</div>
-<p>A 10-line Attention tweak (adding <code>α·Q_{t-1}</code> into <code>K_t</code> on half the heads + low-freq RoPE + Post-QK-Norm) lets models link adjacent tokens in one layer, cutting pretraining cost by <b>~12–15%</b> (<b>-0.0241 nats</b>) and boosting in-context recall (<b>1.90× MQAR-32</b>, <b>2.32× Needle-64</b>) at 148M params / 200M tokens on top of Muon + QK-Norm + Value Residuals + ReLU². Pretraining primitive only; does not transfer to frozen pretrained models during short SFT.</p>
+<div class=m>Faster pretraining &amp; in-context recall · +72–192 floats · 0 extra matmuls · 97.2% speed</div>
+<p>A 10-line Attention tweak (adding <code>α·Q_{t-1}</code> into <code>K_t</code> on half the heads + low-freq RoPE + Post-QK-Norm) lets models link adjacent tokens in one layer, cutting pretraining cost by <b>~10–15%</b> across 3 Pure Transformer scales: <b>-0.0369</b> (45M), <b>-0.0241</b> (148M, <b>1.90× MQAR-32</b>, <b>2.32× Needle-64</b>), and <b>-0.0204 nats</b> (355M 24L / 200M tok) on top of Muon + QK-Norm + Value Residuals + ReLU². Pretraining primitive only; does not transfer to frozen pretrained models during short SFT.</p>
 </div>
 
 <div class=item>
