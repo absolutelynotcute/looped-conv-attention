@@ -1,0 +1,53 @@
+[
+  {
+    "val_loss": 5.0503,
+    "loop2_gain": 0.0605,
+    "mqar_8": 0.0,
+    "mqar_16": 0.0,
+    "needle_64": 0.0,
+    "name": "baseline_dense",
+    "causal_diff": 0.0,
+    "tokens_m": 6.13,
+    "tok_per_sec": 50960.0,
+    "vram_gb": 4.33
+  },
+  {
+    "val_loss": 5.0329,
+    "loop2_gain": 0.1562,
+    "mqar_8": 0.0,
+    "mqar_16": 0.0,
+    "needle_64": 0.0,
+    "eval_active_mlp_frac": 0.497,
+    "name": "causal_mod50",
+    "causal_diff": 0.0,
+    "tokens_m": 6.37,
+    "tok_per_sec": 52969.0,
+    "vram_gb": 4.38
+  },
+  {
+    "val_loss": 5.0445,
+    "loop2_gain": 0.1643,
+    "mqar_8": 0.0,
+    "mqar_16": 0.0,
+    "needle_64": 0.0,
+    "eval_active_mlp_frac": 0.638,
+    "name": "causal_mod65",
+    "causal_diff": 0.0,
+    "tokens_m": 6.21,
+    "tok_per_sec": 51684.0,
+    "vram_gb": 4.38
+  },
+  {
+    "val_loss": 4.8467,
+    "loop2_gain": 0.3625,
+    "mqar_8": 12.5,
+    "mqar_16": 12.5,
+    "needle_64": 3.1,
+    "eval_active_mlp_frac": 0.488,
+    "name": "causal_mod50+q2k",
+    "causal_diff": 0.0,
+    "tokens_m": 6.26,
+    "tok_per_sec": 52020.0,
+    "vram_gb": 4.4
+  }
+]

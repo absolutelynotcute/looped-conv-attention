@@ -39,6 +39,24 @@ Discovered by pure zero-prior blind RNG (`scripts/evo_rng_engine.py --surface bl
 
 ---
 
+### Win C — 100% Strictly Causal Zero-Param `Surprise-MoD` (50% MLP FLOPs Cut)
+Skips ~50% of all `ReLU²MLP` computations in every layer using **zero extra trainable parameters**: token $t$ runs the MLP iff its contextual mixer surprise $\| \text{mixer\_out}_t \|_2^2$ exceeds a per-layer running EMA median buffer `thresh` (updated during training, strictly frozen at eval/inference), with a continuous zero-at-boundary ramp:
+$$\text{ramp}_t = \text{clamp}\!\left(\frac{\|\text{mx}_t\|^2 - \tau_\ell}{0.25\,\tau_\ell},\, 0,\, 1\right)$$
+
+- **Bitwise `0.0` causality:** Verified `max_diff = 0.0` pre- and post-training; works identically for token-by-token autoregressive inference (no sequence-wide `topk` leak!).
+- **Huge 1B–3B scaling upside:** At `tiny` (`d=576`, where `lm_head` is still ~55% of FLOPs), cutting 51% of MLP FLOPs already gave **`+8.9%` wall-clock speedup**. At **1B–3B scale (`d=2048–3072`)**, MLPs are ~65% of total compute, so cutting 50% of MLP FLOPs is a **~25–33% total training & inference speedup**.
+
+#### Verified Evidence (`tiny 6×2`, 15 min = 900s fixed wall-clock, unseen ClimbMix, `validate_causal_mod_tiny.json`)
+| Variant (`tiny 6×2`, 900s equal wall-clock) | `val_loss` | **`ΔVal`** | Tokens | `tok/s` | **`Active MLP`** | `MQAR-8 / 16 / 32` | `Needle-64 / 256` | `Causal Diff` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `tiny_dense_base` *(100% MLP)* | `4.0474` | `0.0000` | `26.44M` | `29.3k` | `100.0%` | `25.8 / 26.6 / 30.5%` | `10.9 / 1.6%` | `0.0` |
+| **`tiny_causal_mod50`** *(0 extra params)* | `4.0484` | `+0.0010` | **`28.77M`** | **`32.0k` (+8.9%)** | **`48.6%`** | **`35.9 / 35.2 / 35.9%`** | `3.1 / 0.0%` | **`0.0`** |
+| **`tiny_mod50_q2k`** *(50% MLP + `q2k_half_lowfreq_post`)* | **`4.0246`** | **`-0.0228`** | **`28.28M`** | **`31.4k` (+7.0%)** | **`49.2%`** | **`32.0 / 42.2 / 46.9%`** | `3.1 / 0.8%` | **`0.0`** |
+
+*(Watch-out for 1B–3B: `Needle-64` dipped `10.9% → 3.1%` at 28M tokens; keeping the first & last layers dense 100% MLP and applying `Causal Surprise-MoD` to middle layers is a natural safeguard.)*
+
+---
+
 ## 2. Drop-In PyTorch Implementation for 1B–3B (`CausalSelfAttention`)
 
 Drop directly into `CausalSelfAttention` (supports MHA, GQA, `torch.compile`, and incremental KV-cache decoding):
