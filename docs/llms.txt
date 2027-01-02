@@ -5,5 +5,6 @@ Three empirical LLM architecture and post-training findings with controlled abla
 - [Q2K-Shift (Half-Head, Low-Freq RoPE, Post-QK-Norm)](https://absolutelynotcute.github.io/looped-conv-attention/q2k-shift.html): 10-line, 0-matmul Attention primitive yielding -0.0369 (45M), -0.0241 (148M, 1.90x MQAR-32, 2.32x Needle-64), and -0.0204 nats (355M 24L / 200M tokens).
 - [Procrustes-Bridged Retrofitted Recurrence](https://absolutelynotcute.github.io/looped-conv-attention/procrustes-loop.html): 2-second closed-form Ridge bridge unlocking zero-shot recurrence on LFM3-1.7B, Qwen3-1.7B, and SmolLM3-3B, plus LFM3 RLVR / multi-pass / tree-search results.
 - [Looped 3:1 Gated Depthwise Conv + Global Attention](https://absolutelynotcute.github.io/looped-conv-attention/lualoop.html): 2-seed matched-param controls, attention-only vs full-block sharing ablations, and LuaLoop-1.2B RLVR progression.
+- [Pass-2-Only N-gram PLE & 4-Way Stack](https://absolutelynotcute.github.io/looped-conv-attention/ngram-ple.html): 2-seed H1-H7 ablations, Wang et al. probes, equal-wall-clock wins (-0.0183 nats), and 4-way stacking with Q2K-Shift + Latent JEPA (-0.0471 nats @ 100M tokens).
 
 Repository: https://github.com/absolutelynotcute/looped-conv-attention

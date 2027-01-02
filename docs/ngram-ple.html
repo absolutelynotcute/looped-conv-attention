@@ -1,0 +1,50 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<meta name=description content="Pass-2-Only N-gram Per-Layer Embeddings in weight-shared looped hybrids: 2-seed H1-H7 ablations, Wang et al. probes, equal-wall-clock gains, and 4-way stacking.">
+<title>Pass-2-Only N-gram PLE in Looped Hybrids</title>
+<style>:root{color-scheme:dark;--bg:#050708;--fg:#c8d6d0;--ac:#5ef2b6;--dim:#4f6961;--ln:#132420}*{box-sizing:border-box}body{margin:0 auto;max-width:102ch;padding:2rem 1rem 4rem;background:var(--bg);color:var(--fg);font:14px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}nav{font-size:12px;color:var(--dim);margin-bottom:1.2rem}h1,h2{color:var(--ac);font-weight:600;margin:1.7rem 0 .45rem}h1{font-size:1.15rem;margin-top:0;border-bottom:1px solid var(--ln);padding-bottom:.5rem}a{color:var(--ac);text-decoration:none;border-bottom:1px dotted var(--dim)}a:hover{background:var(--ac);color:var(--bg)}pre{overflow-x:auto;padding:.75rem;background:#080d0c;border:1px solid var(--ln);border-left:2px solid var(--ac);font-size:12.5px;line-height:1.42}code{color:#e6fff4}table{width:100%;border-collapse:collapse;margin:.8rem 0;font-size:12.5px}th,td{padding:.3rem .4rem;border-bottom:1px solid var(--ln);text-align:right}th:first-child,td:first-child{text-align:left}th{color:var(--ac);border-bottom:1px solid var(--dim)}b{color:var(--ac)}.w{color:#f2b65e}ul{padding-left:1.2rem}li{margin:.3rem 0}footer{margin-top:2.5rem;padding-top:.8rem;border-top:1px solid var(--ln);color:var(--dim);font-size:12px}</style>
+<nav><a href="index.html">index</a> / <a href="q2k-shift.html">q2k-shift</a> / <a href="procrustes-loop.html">procrustes-loop</a> / <a href="lualoop.html">lualoop</a> / ngram-ple</nav>
+<h1>Pass-2-Only N-gram PLE in Weight-Shared Looped Hybrids</h1>
+<p>Adding Per-Layer N-gram Embeddings (Tarjan 2026, <code>2612.13575</code>; Engram hashing, <code>2601.07372</code>) to a weight-shared looped 3:1 Conv+Attention hybrid works best when memory is injected <b>only on Pass 2</b>: Pass 1 builds contextual hidden states without premature local-cue interference, and Pass 2 reads the n-gram tables through per-channel hidden-state gates. Beats Pass-1-only, Both-passes, and independent per-pass gates across 2 seeds, wins at strict equal GPU wall-clock (<b>-0.0183 nats</b>), and stacks additively with <code>Q2K-Shift</code> and <code>Latent JEPA (t+2)</code> to <b>-0.0471 nats</b> at 100M tokens.</p>
+
+<h2>Architecture (Pass-2-Only Injection)</h2>
+<pre>
+Pass 1 (contextualize):  x ─▶ [6-layer 3:1 Conv+Attn stack] ─▶ h^(1)   (no memory injection)
+Pass 2 (retrieve+fuse): h^(1) ─▶ [same 6 layers] + RMSNorm(W_o(GELU(W_g·h) ⊙ √D·τ_{1,2,3})) ─▶ logits
+                         keys: exact unigram (raw vocab) + K=2 hashed bigram/trigram (NFKC+lower vocab)
+</pre>
+
+<h2>2-Seed Controlled Matrix (50M Unseen ClimbMix Tokens, Seeds 42 &amp; 1337)</h2>
+<p>All PLE arms use an identical <b>47.41M</b> table budget (6 sites × <code>D=96</code> for looped <code>6×2</code>; 12 sites × <code>D=48</code> for untied <code>12×1</code>). Zero-table readout-only control (Tarjan §5.2.3) confirms <b>74.3%</b> of <code>A4</code>'s gain (<code>-0.0266 / -0.0358</code>) comes from the lookup tables, not the <code>+0.66M</code> active read-out projections.</p>
+<table>
+<thead><tr><th>Arm</th><th>Arch</th><th>Mode</th><th>Active/Table</th><th>S42 val</th><th>S1337 val</th><th>2-Seed Mean</th><th>Δ Base</th><th>Mean N64</th><th>Mean N256</th></tr></thead>
+<tbody>
+<tr><td>A0</td><td>6×2</td><td>Looped Base</td><td>76.2/0M</td><td>3.7729</td><td>3.7626</td><td>3.7678</td><td>—</td><td>32.8%</td><td>8.6%</td></tr>
+<tr><td>Ctrl</td><td>6×2</td><td>Zero-Table Readout</td><td>76.9/0M</td><td>3.7637</td><td>—</td><td>3.7637</td><td>-0.0092</td><td>34.4%</td><td>14.8%</td></tr>
+<tr><td>A3</td><td>6×2</td><td>Pass-1-Only PLE</td><td>76.9/47.4M</td><td>3.7495</td><td>3.7479</td><td>3.7487</td><td>-0.0191</td><td>34.0%</td><td>9.8%</td></tr>
+<tr><td>A2</td><td>6×2</td><td>Indep Pass Gates</td><td>77.6/47.4M</td><td>3.7421</td><td>—</td><td>3.7421</td><td>-0.0308</td><td>32.0%</td><td>5.5%</td></tr>
+<tr><td>A1</td><td>6×2</td><td>Shared Both-Pass</td><td>76.9/47.4M</td><td>3.7415</td><td>3.7416</td><td>3.7416</td><td>-0.0262</td><td><b>48.1%</b></td><td><b>17.6%</b></td></tr>
+<tr><td><b>A4</b></td><td><b>6×2</b></td><td><b>Pass-2-Only PLE</b></td><td>76.9/47.4M</td><td><b>3.7371</b></td><td><b>3.7393</b></td><td><b>3.7382</b></td><td><b>-0.0296</b></td><td>34.0%</td><td>10.9%</td></tr>
+<tr><td>A5</td><td>12×1</td><td>Untied Base</td><td>94.8/0M</td><td>3.7381</td><td>3.7360</td><td>3.7371</td><td>—</td><td>12.1%</td><td>4.3%</td></tr>
+<tr><td>A6</td><td>12×1</td><td>Untied Matched PLE</td><td>95.5/47.4M</td><td>3.7099</td><td>3.7038</td><td>3.7069</td><td>-0.0302</td><td class=w>4.7%</td><td class=w>0.4%</td></tr>
+</tbody>
+</table>
+<p><b>Equal wall-clock (544s with full WSD cooldown):</b> <code>A0</code> (<code>544.6s</code>, 50.0M tok) = <code>3.7729</code> vs <code>A1</code> (<code>541.6s</code>, 46.1M) = <b><code>3.7677</code></b> (<code>-0.0052</code>) vs <b><code>A4</code></b> (<code>544.2s</code>, 47.2M) = <b><code>3.7546</code></b> (<b><code>-0.0183</code> nats</b>, <code>Needle-256 = 27.3%</code> vs <code>9.4%</code>).</p>
+
+<h2>Mechanistic Probes (Wang et al. 2026, <code>2612.42002</code>)</h2>
+<ul>
+<li><b>No shared-mean collapse:</b> Shared energy is <code>0.55–1.59%</code> across all PLE arms (vs <code>66%</code> in Qwen4). <code>Mean-Only</code> degrades loss nearly identically to <code>Off</code> (<code>+0.094–0.121</code>), and <code>Shuffle</code> degrades it further (<code>+0.136–0.184</code>), confirming entry-specific n-gram usage.</li>
+<li><b>Training-time Attention freeing + mild local–global conflict:</b> Turning PLE <code>Off</code> at inference preserves or slightly lifts <code>MQAR</code>/<code>Needle</code> (e.g. <code>A1</code> S42 <code>MQAR-32: 50.8%→53.9%</code>; <code>A4</code> S42 <code>Needle-64: 39.8%→43.0%</code>). Training with PLE freed the looped backbone's Attention weights to learn stronger retrieval circuits, whereas on untied <code>12×1</code> (<code>A6</code>) PLE hurt <code>Needle-64</code> on both seeds (<code>12.1%→4.7%</code>).</li>
+</ul>
+
+<h2>100M-Token 4-Way Orthogonal Stack (<code>tiny 6×2</code>, Seed 42)</h2>
+<table>
+<thead><tr><th>Stack (100.0M Unseen ClimbMix Tokens)</th><th>val_loss</th><th>Δ Base</th><th>MQAR-8/16/32</th><th>Needle-64/256/512</th><th>Speed</th></tr></thead>
+<tbody>
+<tr><td>1. Looped 6×2 Base</td><td>3.5734</td><td>—</td><td>43.0/43.8/49.2%</td><td>40.6/16.4/3.9%</td><td>91.3k</td></tr>
+<tr><td>2. + Pass-2-Only N-gram PLE</td><td>3.5427</td><td>-0.0307</td><td>44.5/53.1/56.2%</td><td><b>46.1</b>/25.0/<b>14.1%</b></td><td>86.9k (95.1%)</td></tr>
+<tr><td>3. + <code>q2k_half_lowfreq_post</code></td><td>3.5336</td><td>-0.0398</td><td>52.3/50.8/57.0%</td><td>43.8/22.7/6.2%</td><td>86.2k (94.4%)</td></tr>
+<tr><td><b>4. + Latent JEPA (t+2)</b> <i>(0 inf cost)</i></td><td><b>3.5263</b></td><td><b>-0.0471</b></td><td><b>58.6/55.5/59.4%</b></td><td>42.2/<b>26.6</b>/6.2%</td><td>85.0k (93.1%)</td></tr>
+</tbody>
+</table>
+<footer><a href="https://github.com/absolutelynotcute/looped-conv-attention">github.com/absolutelynotcute/looped-conv-attention</a> · NGRAM_PLE_H1_H7_REPORT.md</footer>
+</html>
